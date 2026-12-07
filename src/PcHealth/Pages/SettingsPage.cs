@@ -110,9 +110,32 @@ public sealed class SettingsPage : UserControl, IPage
             B.KV("場所", Environment.ProcessPath ?? ""),
             B.KV("設定と記録", dataDir),
             B.KV("SSD の温度", Helper.InstalledVersion switch { 0 => "管理者ヘルパー未導入 (ハードウェアのページから導入できます)", 1 => "管理者ヘルパー (旧版) から取得中", _ => "管理者ヘルパーから取得中" }),
-            B.T("計測はすべてこのPCの中で行い、外部には送信しません。外部と通信するのは、ホスト名の逆引き (DNS)、メーカーのリストの取得 (押したときだけ)、LAN 内の機器への問い合わせだけです。", "Label", 12, wrap: true).Margin(0, 10, 0, 10),
-            B.H(B.Btn("記録のフォルダーを開く", () => Process.Start("explorer.exe", $"\"{dataDir}\""), "Btn", ""),
-                B.Btn("アプリを終了", () => App.Current.ExitApp(), "DangerBtn", "").Margin(8, 0, 0, 0)))).Margin(0, 0, 12, 12);
+            B.KV("エラーの記録", ErrorLog.Count == 0 ? "今回の起動ではありません" : $"今回の起動で {ErrorLog.Count} 件 (アプリは動き続けています)"),
+            Kit.Buttons(
+                B.Btn("記録のフォルダーを開く", () => Process.Start("explorer.exe", $"\"{dataDir}\""), "Btn", ""),
+                B.Btn("サポート用の情報をコピー", CopySupport, "GhostBtn", ""),
+                B.Btn("アプリを終了", () => App.Current.ExitApp(), "DangerBtn", "")))).Margin(0, 0, 12, 12);
+
+        // what leaves this PC: keep this list exact, people decide whether to trust the app by it
+        UIElement Net(string what, string where) => Kit.Line(what, where);
+        var privacy = B.Card(B.V(
+            B.T("プライバシーと通信", "H2"),
+            B.T("計測した値・ファイルの名前・使い方の記録を外部へ送ることはありません。広告や利用状況の収集もありません。設定と記録はすべて「このアプリについて」の「設定と記録」のフォルダーにあります。", "Label", 12, wrap: true).Margin(0, 4, 0, 8),
+            B.T("自動で行う通信", "Body", 13, bold: true).Margin(0, 4, 0, 2),
+            Net("インターネットにつながっているかの確認 (ping)", "1.1.1.1 / 8.8.8.8"),
+            Net("通信相手の名前の確認 (DNS の逆引き)", "いま使っている DNS"),
+            Net("LAN の機器さがし (ARP・NetBIOS・mDNS・UPnP)", "家の中のネットワークだけ"),
+            Net("新しい版の確認 (場所を設定したときだけ)", "更新情報の場所"),
+            Net("回線の速さの自動測定 (オンにしたときだけ)", "speed.cloudflare.com"),
+            B.T("ボタンを押したときだけ行う通信", "Body", 13, bold: true).Margin(0, 10, 0, 2),
+            Net("回線の速さの測定", "speed.cloudflare.com"),
+            Net("外から見える IP アドレス", "api.ipify.org"),
+            Net("通信先の国の一覧", "地域インターネットレジストリ (APNIC など5か所)"),
+            Net("機器のメーカーの一覧", "standards-oui.ieee.org"),
+            Net("GPU ドライバー・BIOS の最新版の確認", "nvidia.com / asus.com"),
+            Net("DNS の速さ比べ", "Cloudflare・Google・Quad9・OpenDNS"),
+            Net("アプリの更新の一覧", "winget (Microsoft)"),
+            B.T("スマホから見る機能・ほかの PC との共有は、オンにしたときだけ、同じ LAN の中にだけ公開します。", "Label", 12, wrap: true).Margin(0, 8, 0, 0))).Margin(0, 0, 12, 12);
 
         var withSettings = new CheckBox { Content = Loc.T("いまの設定もいっしょに入れる"), IsChecked = true, Foreground = B.Br("Ink"), Margin = new Thickness(0, 6, 0, 0) };
         var carry = B.Card(B.V(
@@ -139,12 +162,12 @@ public sealed class SettingsPage : UserControl, IPage
                 bool with = withSettings.IsChecked == true;
                 var err = await Task.Run(() => Transfer.MakePortable(dir, with));
                 if (err != null) Ask.Info("作れませんでした: " + err);
-                else { Ask.Info("ポータブル版を作りました。フォルダーの PcHealth.exe をダブルクリックすると動きます。\n(動かす PC に .NET デスクトップ ランタイム 10 が必要です)"); Ask.Open(dir); }
+                else { Ask.Info("ポータブル版を作りました。フォルダーの PcHealth.exe をダブルクリックすると動きます。\n(ほかに入れるものはありません)"); Ask.Open(dir); }
             }, "")),
             withSettings,
             B.T(Paths.Portable ? "いまはポータブル版として動いています" : "", "Label", 12))).Margin(0, 0, 12, 12);
 
-        Content = B.Scroll(B.Cols("*,*", B.V(start, widget, look, carry), B.V(notify, money, sampling, update, about)));
+        Content = B.Scroll(B.Cols("*,*", B.V(start, widget, look, carry), B.V(notify, money, sampling, update, about, privacy)));
     }
 
     private readonly StackPanel _widgetList;
@@ -227,4 +250,14 @@ public sealed class SettingsPage : UserControl, IPage
 
     public void OnTick() { }
     public void OnSlow() { }
+
+    /// <summary>Version, Windows, data folder and the newest errors, for a support mail.</summary>
+    private static void CopySupport()
+    {
+        var text = $"PC健康モニター {ErrorLog.Version}\n{Environment.OSVersion.VersionString} / {(Environment.Is64BitOperatingSystem ? "64bit" : "32bit")}\n" +
+                   $"ポータブル版: {(Paths.Portable ? "はい" : "いいえ")}\n設定と記録: {App.DataDir}\n\n--- エラーの記録 (新しいもの) ---\n" +
+                   (ErrorLog.Tail() is { Length: > 0 } t ? t : "ありません");
+        try { Clipboard.SetText(text); Ask.Info("サポート用の情報をコピーしました。メールなどに貼り付けて送ってください (送る前に内容を確かめられます)。"); }
+        catch (Exception) { Ask.Info("クリップボードにコピーできませんでした。少し待ってからもう一度押してください。"); }
+    }
 }

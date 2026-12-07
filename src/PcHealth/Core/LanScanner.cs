@@ -229,7 +229,7 @@ public sealed class LanScanner
             Directory.CreateDirectory(Dir);
             List<LanDevice> list;
             lock (_lock) list = _known.Values.ToList();
-            File.WriteAllText(StorePath, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
+            SafeFile.Write(StorePath, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception) { }
     }
@@ -386,7 +386,7 @@ public sealed class LanScanner
             try
             {
                 using var c = new TcpClient();
-                var connect = c.ConnectAsync(d.Ip, port);
+                var connect = c.ConnectAsync(d.Ip, port).Observed();
                 if (await Task.WhenAny(connect, Task.Delay(700)) == connect && c.Connected) open.Add(port);
             }
             catch (Exception) { }
@@ -415,7 +415,7 @@ public sealed class LanScanner
     {
         try
         {
-            var t = Dns.GetHostEntryAsync(ip);
+            var t = Dns.GetHostEntryAsync(ip).Observed();
             if (await Task.WhenAny(t, Task.Delay(2500)) != t || !t.IsCompletedSuccessfully) return null;
             var h = t.Result.HostName;
             return h == ip.ToString() ? null : h;
@@ -439,7 +439,7 @@ public sealed class LanScanner
         {
             using var udp = new UdpClient(AddressFamily.InterNetwork);
             await udp.SendAsync(q, q.Length, new IPEndPoint(ip, 137));
-            var recv = udp.ReceiveAsync();
+            var recv = udp.ReceiveAsync().Observed();
             if (await Task.WhenAny(recv, Task.Delay(1200)) != recv) return null;
             var b = recv.Result.Buffer;
             if (b.Length < 57) return null;
@@ -471,7 +471,7 @@ public sealed class LanScanner
         {
             using var udp = new UdpClient(AddressFamily.InterNetwork);
             await udp.SendAsync(q.ToArray(), q.Count, new IPEndPoint(ip, 5353));
-            var recv = udp.ReceiveAsync();
+            var recv = udp.ReceiveAsync().Observed();
             if (await Task.WhenAny(recv, Task.Delay(1200)) != recv) return null;
             var b = recv.Result.Buffer;
             if (b.Length < 12) return null;
@@ -536,7 +536,7 @@ public sealed class LanScanner
             var until = DateTime.Now.AddSeconds(3.5);
             while (DateTime.Now < until)
             {
-                var recv = udp.ReceiveAsync();
+                var recv = udp.ReceiveAsync().Observed();
                 var left = until - DateTime.Now;
                 if (left <= TimeSpan.Zero || await Task.WhenAny(recv, Task.Delay(left, ct)) != recv) break;
                 var r = recv.Result;

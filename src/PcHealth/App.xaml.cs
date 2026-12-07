@@ -72,7 +72,9 @@ public partial class App : Application
             setup.Show();
             return;
         }
-        _mutex = new Mutex(true, "PcHealth.SingleInstance.v1", out bool first);
+        bool first = true;
+        bool shotRun = e.Args.Contains("--shots"); // test copy runs beside the installed one
+        _mutex = shotRun ? null : new Mutex(true, "PcHealth.SingleInstance.v1", out first);
         if (!first)
         {
             // already running: ask that copy to show its window
@@ -80,17 +82,30 @@ public partial class App : Application
             Shutdown();
             return;
         }
-        _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "PcHealth.Show.v1");
-        new Thread(() =>
+        if (!shotRun)
         {
-            while (_showSignal.WaitOne()) Dispatcher.BeginInvoke(ShowMain);
-        }) { IsBackground = true, Name = "show-signal" }.Start();
+            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "PcHealth.Show.v1");
+            new Thread(() =>
+            {
+                while (_showSignal.WaitOne()) Dispatcher.BeginInvoke(ShowMain);
+            }) { IsBackground = true, Name = "show-signal" }.Start();
+        }
 
         DispatcherUnhandledException += OnUnhandled;
+        // errors on worker threads and in fire-and-forget tasks are recorded too (the app keeps running where it can)
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
+        {
+            if (ev.ExceptionObject is Exception ex) ErrorLog.Write(ev.IsTerminating ? "fatal" : "thread", ex);
+            if (ev.IsTerminating) try { Settings?.Save(); } catch (Exception) { }
+        };
+        TaskScheduler.UnobservedTaskException += (_, ev) => { ErrorLog.Write("task", ev.Exception); ev.SetObserved(); };
         Directory.CreateDirectory(DataDir);
 
+        bool fresh = !File.Exists(Paths.File("settings.json")) && !File.Exists(Paths.File("settings.json.bak"));
         Settings = Settings.Load();
         Settings.Migrate();
+        if (fresh) Settings.ViewMode = "simple"; // new users start with the shorter menu; the welcome guide lets them switch
+        else Settings.WelcomeDone = true;          // people updating from an older version skip the guide
         Controls.Glide.Off = Settings.LowGpu;
         if (Settings.LowGpu)
         {
@@ -112,7 +127,7 @@ public partial class App : Application
         Hub.AlertRaised += a => Tray?.Notify(a);
         Hub.Start();
         Pages.FpsOverlay.Apply();
-        Hotkey.Apply();
+        if (!shotRun) Hotkey.Apply();
         _ = Updater.Loop(_stop.Token);
 
         bool minimized = e.Args.Contains("--minimized");
@@ -124,11 +139,64 @@ public partial class App : Application
             ShowMain();
             _main?.Select(e.Args[pageArg + 1]);
         }
+        int shots = Array.IndexOf(e.Args, "--shots");
+        if (shots >= 0 && shots + 1 < e.Args.Length)
+            RunShots(e.Args[shots + 1], shots + 2 < e.Args.Length && !e.Args[shots + 2].StartsWith("--") ? e.Args[shots + 2].Split(',') : null);
+    }
+
+    /// <summary>Test hook: opens every page in turn and saves a picture of the window (pageKey.png) into the folder, then quits.</summary>
+    private void RunShots(string dir, string[]? only)
+    {
+        Directory.CreateDirectory(dir);
+        ShowMain();
+        var keys = new Queue<string>(only ?? PcHealth.MainWindow.PageKeys);
+        string? pending = null;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        timer.Tick += (_, _) =>
+        {
+            try
+            {
+                if (pending != null && _main?.Content is FrameworkElement root)
+                {
+                    var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                    bmp.Render(root);
+                    var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                    using var fs = File.Create(System.IO.Path.Combine(dir, pending + ".png"));
+                    enc.Save(fs);
+                }
+            }
+            catch (Exception ex) { File.AppendAllText(System.IO.Path.Combine(dir, "shots-error.txt"), $"{pending}: {ex}\n"); }
+            if (keys.Count == 0)
+            {
+                // also records how much memory the copy keeps once the window is closed to the tray
+                timer.Stop();
+                var me = System.Diagnostics.Process.GetCurrentProcess();
+                long open = me.WorkingSet64, openPriv = me.PrivateMemorySize64;
+                _main?.Hide();
+                _main?.Close();
+                var after = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+                after.Tick += (_, _) =>
+                {
+                    after.Stop();
+                    me.Refresh();
+                    File.WriteAllText(System.IO.Path.Combine(dir, "memory.txt"), $"window open: WS {open >> 20} MB / private {openPriv >> 20} MB\nclosed to tray: WS {me.WorkingSet64 >> 20} MB / private {me.PrivateMemorySize64 >> 20} MB\nerrors: {ErrorLog.Count}\n");
+                    ExitApp();
+                };
+                after.Start();
+                return;
+            }
+            if (pending != null) _main?.CloseWelcome(); // the guide is pictured once, on the first page
+            pending = keys.Dequeue();
+            _main?.Select(pending);
+        };
+        timer.Start();
     }
 
     private static void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        try { File.AppendAllText(System.IO.Path.Combine(DataDir, "error.log"), $"{DateTime.Now:s} {e.Exception}\n\n"); } catch (Exception) { }
+        // one faulty card or page must not take the whole monitor down: record it and keep going
+        ErrorLog.Write("UI", e.Exception);
         e.Handled = true;
     }
 
@@ -137,7 +205,8 @@ public partial class App : Application
         if (_main == null)
         {
             _main = new MainWindow();
-            _main.Closed += (_, _) => _main = null;
+            _main.Closed += (_, _) => { _main = null; TrimSoon(); };
+            _main.StateChanged += (_, _) => { if (_main?.WindowState == WindowState.Minimized) TrimSoon(); };
         }
         _main.Show();
         if (_main.WindowState == WindowState.Minimized) _main.WindowState = WindowState.Normal;
@@ -145,6 +214,28 @@ public partial class App : Application
         _main.Topmost = true;
         _main.Topmost = false;
         _main.Focus();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+
+    /// <summary>
+    /// After the window is closed to the tray or minimized, gives the pages' memory back to Windows, so the
+    /// copy that keeps watching in the background stays small in Task Manager.
+    /// </summary>
+    private void TrimSoon()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (_main?.IsVisible == true && _main.WindowState != WindowState.Minimized) return;
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
+            GC.WaitForPendingFinalizers();
+            try { SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, -1, -1); } catch (Exception) { }
+        };
+        t.Start();
     }
 
     public bool WidgetVisible => _widgets.Values.Any(w => w.IsVisible);

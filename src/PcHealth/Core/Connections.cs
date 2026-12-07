@@ -149,7 +149,7 @@ public static class Connections
             await Lookups.WaitAsync();
             try
             {
-                var lookup = Dns.GetHostEntryAsync(ip);
+                var lookup = Dns.GetHostEntryAsync(ip).Observed();
                 if (await Task.WhenAny(lookup, Task.Delay(4000)) == lookup && lookup.IsCompletedSuccessfully)
                 {
                     var host = lookup.Result.HostName;

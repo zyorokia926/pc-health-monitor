@@ -6,6 +6,8 @@ namespace PcHealth.Core;
 public sealed class Settings
 {
     public bool StartMinimized { get; set; } = false;
+    /// <summary>The first-run guide was closed (set at once for people who used an older version).</summary>
+    public bool WelcomeDone { get; set; }
     public bool CloseToTray { get; set; } = true;
     public bool WidgetOnStart { get; set; } = true;
     public double? WidgetLeft { get; set; }
@@ -129,12 +131,8 @@ public sealed class Settings
 
     public static Settings Load()
     {
-        try
-        {
-            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
-        }
-        catch (Exception) { }
-        return new Settings();
+        // falls back to settings.json.bak when the file was cut off by a power loss
+        return SafeFile.LoadJson<Settings>(FilePath) ?? new Settings();
     }
 
     /// <summary>Set after settings were imported from a file: the app is about to restart, and must not write its old settings over them.</summary>
@@ -147,11 +145,9 @@ public sealed class Settings
         {
             Directory.CreateDirectory(Dir);
             if (SeenEvents.Count > 2000) SeenEvents = SeenEvents.Skip(SeenEvents.Count - 2000).ToList();
-            var tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(tmp, FilePath, true);
+            SafeFile.Write(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }), backup: true);
         }
-        catch (Exception) { }
+        catch (Exception ex) { ErrorLog.Write("settings save", ex); }
     }
 
     /// <summary>Moves the old single-widget settings into <see cref="Widgets"/> once.</summary>

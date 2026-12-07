@@ -241,7 +241,7 @@ public static class DiskHealth
 
     private static void Save(Dictionary<string, List<Point>> h)
     {
-        try { File.WriteAllText(HistFile, JsonSerializer.Serialize(h)); } catch (Exception) { }
+        try { SafeFile.Write(HistFile, JsonSerializer.Serialize(h)); } catch (Exception) { }
     }
 
     private static string S(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
@@ -502,7 +502,7 @@ $out | ConvertTo-Json -Depth 4 -Compress
                 });
         }
         catch (Exception ex) { res.Ok = false; res.Error ??= ex.Message; }
-        try { File.WriteAllText(CacheFile, JsonSerializer.Serialize(res)); } catch (Exception) { }
+        try { SafeFile.Write(CacheFile, JsonSerializer.Serialize(res)); } catch (Exception) { }
         return res;
     }
 

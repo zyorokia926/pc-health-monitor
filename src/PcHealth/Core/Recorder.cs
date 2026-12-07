@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -213,7 +213,7 @@ public sealed class Recorder
         try
         {
             var file = Path.Combine(Dir, $"apps-{_appsDay:yyyy-MM-dd}.json");
-            File.WriteAllText(file, JsonSerializer.Serialize(_apps.Values.OrderByDescending(a => a.Wh).Take(300).ToList()));
+            SafeFile.Write(file, JsonSerializer.Serialize(_apps.Values.OrderByDescending(a => a.Wh).Take(300).ToList()));
         }
         catch (Exception) { }
     }
@@ -265,7 +265,7 @@ public sealed class Recorder
         {
             var d = LoadEnergyDays();
             d[day.ToString("yyyy-MM-dd")] = Math.Round(wh, 1);
-            try { File.WriteAllText(Path.Combine(Dir, "energy-days.json"), JsonSerializer.Serialize(d)); } catch (Exception) { }
+            try { SafeFile.Write(Path.Combine(Dir, "energy-days.json"), JsonSerializer.Serialize(d)); } catch (Exception) { }
         }
     }
 

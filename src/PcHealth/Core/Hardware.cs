@@ -1,4 +1,4 @@
-using System.Diagnostics.Eventing.Reader;
+﻿using System.Diagnostics.Eventing.Reader;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -100,7 +100,7 @@ public static class Hardware
 
     private static void SaveWear(Dictionary<string, List<WearPoint>> w)
     {
-        try { File.WriteAllText(WearFile, JsonSerializer.Serialize(w)); } catch (Exception) { }
+        try { SafeFile.Write(WearFile, JsonSerializer.Serialize(w)); } catch (Exception) { }
     }
 
     private static string Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";

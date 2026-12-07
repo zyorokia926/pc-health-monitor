@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -59,7 +59,7 @@ public sealed class LanPresence
     {
         Events.Insert(0, e);
         if (Events.Count > 3000) Events.RemoveRange(3000, Events.Count - 3000);
-        try { System.IO.File.WriteAllText(File, JsonSerializer.Serialize(Events)); } catch (Exception) { }
+        try { SafeFile.Write(File, JsonSerializer.Serialize(Events)); } catch (Exception) { }
         Changed?.Invoke(e);
     }
 

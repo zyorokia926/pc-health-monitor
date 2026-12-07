@@ -1,4 +1,4 @@
-using System.Diagnostics.Eventing.Reader;
+﻿using System.Diagnostics.Eventing.Reader;
 using System.Text.Json;
 
 namespace PcHealth.Core;
@@ -84,27 +84,139 @@ public static class Store
 {
     private static readonly JsonSerializerOptions Opts = new() { WriteIndented = false, IncludeFields = true };
 
-    public static T Load<T>(string name) where T : new()
-    {
-        try
-        {
-            var f = Paths.File(name);
-            if (File.Exists(f)) return JsonSerializer.Deserialize<T>(File.ReadAllText(f), Opts) ?? new T();
-        }
-        catch (Exception) { }
-        return new T();
-    }
+    /// <summary>Reads the file; if it is broken (cut off by a power loss), the backup copy from the save before.</summary>
+    public static T Load<T>(string name) where T : class, new() => SafeFile.LoadJson<T>(Paths.File(name), Opts) ?? new T();
 
     public static void Save<T>(string name, T value)
+    {
+        try { SafeFile.Write(Paths.File(name), JsonSerializer.Serialize(value, Opts), backup: true); }
+        catch (Exception ex) { ErrorLog.Write("save " + name, ex); }
+    }
+}
+
+/// <summary>
+/// Writes files so that a power cut or crash in the middle of a save leaves either the old or the new
+/// content, never an empty or half-written file: the text goes to a .tmp file that is flushed to the disk,
+/// then takes the real file's place. With <c>backup</c>, the previous version stays as name.bak.
+/// </summary>
+public static class SafeFile
+{
+    public static void Write(string path, string text, bool backup = false, System.Text.Encoding? encoding = null)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var enc = encoding ?? new System.Text.UTF8Encoding(false);
+        var tmp = path + ".tmp";
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+        {
+            var pre = enc.GetPreamble();
+            if (pre.Length > 0) fs.Write(pre);
+            fs.Write(enc.GetBytes(text));
+            fs.Flush(true);
+        }
+        if (backup && System.IO.File.Exists(path) && new FileInfo(path).Length > 0)
+        {
+            try { System.IO.File.Replace(tmp, path, path + ".bak", true); return; }
+            catch (Exception) { try { System.IO.File.Copy(path, path + ".bak", true); } catch (Exception) { } } // FAT/exFAT USB drives cannot replace
+        }
+        System.IO.File.Move(tmp, path, true);
+    }
+
+    /// <summary>
+    /// Parses the file, falling back to its .bak copy. A file that exists but cannot be read is kept
+    /// as name.broken so nothing is lost silently. Returns null when neither copy can be used.
+    /// </summary>
+    public static T? LoadJson<T>(string path, JsonSerializerOptions? opts = null) where T : class
+    {
+        bool mainBroken = false;
+        foreach (var f in new[] { path, path + ".bak" })
+        {
+            try
+            {
+                if (!System.IO.File.Exists(f)) continue;
+                var text = System.IO.File.ReadAllText(f);
+                if (text.Trim().Trim('\0').Length == 0) { if (f == path) mainBroken = true; continue; }
+                var v = JsonSerializer.Deserialize<T>(text.TrimStart((char)0xFEFF), opts);
+                if (v != null)
+                {
+                    if (mainBroken) ErrorLog.Note($"{Path.GetFileName(path)} が壊れていたので、1つ前の保存から読み込みました");
+                    return v;
+                }
+            }
+            catch (Exception)
+            {
+                if (f == path) mainBroken = true;
+            }
+        }
+        if (mainBroken)
+        {
+            try { System.IO.File.Copy(path, path + ".broken", true); } catch (Exception) { }
+            ErrorLog.Note($"{Path.GetFileName(path)} が壊れていて読めませんでした (控えを {Path.GetFileName(path)}.broken に残しました)");
+        }
+        return null;
+    }
+}
+
+/// <summary>
+/// The app's own error record (error.log in the data folder). The same error is written once a minute
+/// at most, and the file is rotated at 512 KB, so a fault that repeats every second cannot fill the disk.
+/// </summary>
+public static class ErrorLog
+{
+    private static readonly object Gate = new();
+    private static readonly Dictionary<string, (DateTime Last, int Skipped)> Seen = new();
+    public static string FilePath => Paths.File("error.log");
+    /// <summary>Errors recorded since this copy started.</summary>
+    public static int Count { get; private set; }
+    public static event Action? Written;
+
+    public static void Write(string where, Exception ex)
+    {
+        string key = where + "|" + ex.GetType().FullName + "|" + ex.Message + "|" + ex.StackTrace?.Split('\n').FirstOrDefault();
+        lock (Gate)
+        {
+            int skipped = 0;
+            if (Seen.TryGetValue(key, out var s))
+            {
+                if (DateTime.Now - s.Last < TimeSpan.FromMinutes(1)) { Seen[key] = (s.Last, s.Skipped + 1); return; }
+                skipped = s.Skipped;
+            }
+            Seen[key] = (DateTime.Now, 0);
+            Count++;
+            Append($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{where}] v{Version}{(skipped > 0 ? $" (この1分で同じエラーがほかに {skipped} 回)" : "")}\n{ex}\n\n");
+        }
+        try { Written?.Invoke(); } catch (Exception) { }
+    }
+
+    /// <summary>A plain line (not an exception), e.g. a settings file that had to be restored.</summary>
+    public static void Note(string text)
+    {
+        lock (Gate) Append($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [note] v{Version}\n{text}\n\n");
+    }
+
+    public static string Version => typeof(ErrorLog).Assembly.GetName().Version?.ToString(3) ?? "?";
+
+    private static void Append(string text)
     {
         try
         {
             Directory.CreateDirectory(Paths.Data);
-            var f = Paths.File(name);
-            File.WriteAllText(f + ".tmp", JsonSerializer.Serialize(value, Opts));
-            File.Move(f + ".tmp", f, true);
+            var f = FilePath;
+            if (System.IO.File.Exists(f) && new FileInfo(f).Length > 512 * 1024) System.IO.File.Move(f, Paths.File("error.old.log"), true);
+            System.IO.File.AppendAllText(f, text);
         }
         catch (Exception) { }
+    }
+
+    /// <summary>The newest part of the log (for the support summary), or "" when there is none.</summary>
+    public static string Tail(int maxChars = 6000)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(FilePath)) return "";
+            var t = System.IO.File.ReadAllText(FilePath);
+            return t.Length <= maxChars ? t : "…\n" + t[^maxChars..];
+        }
+        catch (Exception) { return ""; }
     }
 }
 
@@ -276,5 +388,24 @@ public static class Ask
     public static void Reveal(string path)
     {
         try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\""); } catch (Exception) { }
+    }
+}
+
+public static class TaskExt
+{
+    /// <summary>
+    /// For a task raced against a timeout (Task.WhenAny) and then left behind: its later failure (the socket
+    /// being closed under it) is looked at here, so it is not reported as an unobserved task error.
+    /// </summary>
+    public static Task Observed(this Task t)
+    {
+        t.ContinueWith(x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+        return t;
+    }
+
+    public static Task<T> Observed<T>(this Task<T> t)
+    {
+        t.ContinueWith(x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+        return t;
     }
 }

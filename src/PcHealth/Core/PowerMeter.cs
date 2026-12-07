@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Windows.Threading;
 
 namespace PcHealth.Core;
@@ -134,7 +134,7 @@ public sealed class PowerMeter : IDisposable
     public void SaveToday()
     {
         _lastSave = DateTime.Now;
-        try { File.WriteAllText(_energyFile, JsonSerializer.Serialize(new EnergyDay(DateTime.Today.ToString("yyyy-MM-dd"), TodayWh, PeakWall))); }
+        try { SafeFile.Write(_energyFile, JsonSerializer.Serialize(new EnergyDay(DateTime.Today.ToString("yyyy-MM-dd"), TodayWh, PeakWall))); }
         catch (Exception) { }
     }
 

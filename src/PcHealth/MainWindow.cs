@@ -60,6 +60,9 @@ public sealed class MainWindow : Window
         ("settings", "", "設定"),
     };
 
+    /// <summary>Page keys in sidebar order (used by the screenshot test hook).</summary>
+    public static IEnumerable<string> PageKeys => Nav.Select(n => n.Key);
+
     public MainWindow()
     {
         var s = App.Settings;
@@ -88,6 +91,7 @@ public sealed class MainWindow : Window
         logo.Source = B.AppIcon(128);
         var brand = B.H(logo, B.V(B.T("PC健康モニター", "H2", 15), B.T("System Health Monitor", "Label", 10.5)));
         brand.Margin = new Thickness(20, 22, 12, 22);
+        _brand = brand;
 
         var navPanel = new StackPanel();
         foreach (var (key, glyph, name) in Nav)
@@ -112,7 +116,7 @@ public sealed class MainWindow : Window
         ringBox.Children.Add(_miniRing);
         ringBox.Children.Add(_miniScore);
         _miniLabel = B.T("計測中", "Body", 13, bold: true);
-        var miniCard = new Border
+        _miniCard = new Border
         {
             Margin = new Thickness(12, 0, 12, 10),
             Padding = new Thickness(12),
@@ -123,7 +127,7 @@ public sealed class MainWindow : Window
             Cursor = Cursors.Hand,
             Child = B.Cols("Auto,*", ringBox, B.V(B.T("総合スコア", "Label", 11), _miniLabel).With(v => { v.Margin = new Thickness(12, 0, 0, 0); v.VerticalAlignment = VerticalAlignment.Center; })),
         };
-        miniCard.MouseLeftButtonUp += (_, _) => Select("health");
+        _miniCard.MouseLeftButtonUp += (_, _) => Select("health");
 
         var powerCard = BuildPowerCard();
 
@@ -140,7 +144,7 @@ public sealed class MainWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(26),
             Margin = new Thickness(12, 12, 0, 12),
-            Child = B.Rows("Auto,Auto,*,Auto,Auto,Auto", brand, tools, new ScrollViewer { Content = navPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }, powerCard, miniCard, _widgetBtn),
+            Child = B.Rows("Auto,Auto,*,Auto,Auto,Auto", brand, tools, new ScrollViewer { Content = navPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }, powerCard, _miniCard, _widgetBtn),
         };
 
         // ---------------- header
@@ -153,7 +157,16 @@ public sealed class MainWindow : Window
         bellGrid.Children.Add(_bellBadge);
         var bell = new Button { Style = B.S("GhostBtn"), Content = bellGrid, ToolTip = "警告の記録", Padding = new Thickness(10, 8, 10, 8) };
         bell.Click += (_, _) => Select("health");
-        var header = B.Cols("*,Auto", B.V(_title, _subtitle), bell.With(b => b.VerticalAlignment = VerticalAlignment.Center));
+        _headScore = B.T("", "Body", 12.5, bold: true).With(t => t.VerticalAlignment = VerticalAlignment.Center);
+        _headPill = new Border
+        {
+            CornerRadius = new CornerRadius(14), Padding = new Thickness(12, 5, 12, 6), Margin = new Thickness(0, 0, 8, 0),
+            Background = B.Br("HeroBg"), BorderBrush = B.Br("CardEdge"), BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, Visibility = Visibility.Collapsed,
+            Child = B.H(B.T("総合スコア", "Label", 11.5).With(t => { t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(0, 0, 8, 0); }), _headScore),
+        };
+        _headPill.MouseLeftButtonUp += (_, _) => Select("health");
+        var header = B.Cols("*,Auto,Auto", B.V(_title, _subtitle), _headPill, bell.With(b => b.VerticalAlignment = VerticalAlignment.Center));
         header.Margin = new Thickness(28, 22, 24, 14);
 
         _host.Margin = new Thickness(28, 0, 16, 16);
@@ -162,9 +175,17 @@ public sealed class MainWindow : Window
         var root = new Grid();
         root.Children.Add(new GlassBackdrop());
         root.Children.Add(B.Cols("252,*", side, content));
+        if (!s.WelcomeDone)
+        {
+            _welcome = new WelcomeOverlay();
+            _welcome.Done += CloseWelcome;
+            root.Children.Add(_welcome);
+        }
         Content = root;
 
         SourceInitialized += (_, _) => TitleBar();
+        // on short windows the sidebar drops its extras, so more of the menu fits without scrolling
+        SizeChanged += (_, _) => Compact(ActualHeight < 900);
         Loaded += (_, _) => Select("overview");
         App.Hub.Tick += OnTick;
         App.Hub.SlowUpdated += OnSlow;
@@ -182,6 +203,33 @@ public sealed class MainWindow : Window
             if (e.Key == Key.F5) _current?.OnSlow();
             if (Keyboard.Modifiers == ModifierKeys.Control && e.Key >= Key.D1 && e.Key <= Key.D9 && e.Key - Key.D1 < Nav.Length) Select(Nav[e.Key - Key.D1].Key);
         };
+    }
+
+    private WelcomeOverlay? _welcome;
+    private readonly Border _miniCard, _headPill;
+    private readonly TextBlock _headScore;
+    private readonly FrameworkElement _brand;
+    private bool? _compact;
+
+    private void Compact(bool on)
+    {
+        if (_compact == on) return;
+        _compact = on;
+        var hide = on ? Visibility.Collapsed : Visibility.Visible;
+        _miniCard.Visibility = hide;
+        _headPill.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _powerChart.Visibility = hide;
+        _powerStats.Visibility = hide;
+        _brand.Margin = on ? new Thickness(20, 14, 12, 12) : new Thickness(20, 22, 12, 22);
+    }
+
+    public void CloseWelcome()
+    {
+        if (_welcome == null) return;
+        ((Grid)Content).Children.Remove(_welcome);
+        _welcome = null;
+        App.Settings.WelcomeDone = true;
+        App.Settings.Save();
     }
 
     private static bool IsOnScreen(double l, double t) =>
@@ -369,34 +417,48 @@ public sealed class MainWindow : Window
     {
         if (!_pages.TryGetValue(key, out var page))
         {
-            page = key switch
+            try { page = CreatePage(key); }
+            catch (Exception ex)
             {
-                "overview" => new OverviewPage(this),
-                "processes" => new ProcessesPage(),
-                "performance" => new PerformancePage(),
-                "power" => new PowerPage(),
-                "history" => new HistoryPage(),
-                "hardware" => new HardwarePage(),
-                "cleanup" => new CleanupPage(),
-                "network" => new NetworkPage(),
-                "nettools" => new NetToolsPage(),
-                "lan" => new LanPage(),
-                "startup" => new StartupPage(),
-                "health" => new HealthPage(),
-                "checkup" => new CheckupPage(),
-                "sensors" => new SensorsPage(),
-                "tidy" => new TidyPage(),
-                "netwatch" => new NetWatchPage(),
-                "diag" => new DiagPage(),
-                "security" => new SecurityPage(),
-                "automation" => new AutomationPage(),
-                "records" => new RecordsPage(),
-                "devices" => new DevicesPage(),
-                "multipc" => new MultiPcPage(),
-                _ => new SettingsPage(),
-            };
+                // a page that cannot be built shows what happened (and is not cached, so "もう一度開く" builds it again)
+                string name = Nav.FirstOrDefault(n => n.Key == key).Name ?? key;
+                ShowPage(new ErrorPage(name, ex, () => { _pages.Remove(key); Navigate(key); }));
+                return;
+            }
             _pages[key] = page;
         }
+        ShowPage(page);
+    }
+
+    private IPage CreatePage(string key) => key switch
+        {
+            "overview" => new OverviewPage(this),
+            "processes" => new ProcessesPage(),
+            "performance" => new PerformancePage(),
+            "power" => new PowerPage(),
+            "history" => new HistoryPage(),
+            "hardware" => new HardwarePage(),
+            "cleanup" => new CleanupPage(),
+            "network" => new NetworkPage(),
+            "nettools" => new NetToolsPage(),
+            "lan" => new LanPage(),
+            "startup" => new StartupPage(),
+            "health" => new HealthPage(),
+            "checkup" => new CheckupPage(),
+            "sensors" => new SensorsPage(),
+            "tidy" => new TidyPage(),
+            "netwatch" => new NetWatchPage(),
+            "diag" => new DiagPage(),
+            "security" => new SecurityPage(),
+            "automation" => new AutomationPage(),
+            "records" => new RecordsPage(),
+            "devices" => new DevicesPage(),
+            "multipc" => new MultiPcPage(),
+            _ => new SettingsPage(),
+        };
+
+    private void ShowPage(IPage page)
+    {
         _current = page;
         // a page reached by search stays in the menu while it is open, even in the simple view
         ApplyViewMode();
@@ -409,8 +471,8 @@ public sealed class MainWindow : Window
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         el.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
         el.RenderTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
-        page.OnSlow();
-        page.OnTick();
+        try { page.OnSlow(); page.OnTick(); }
+        catch (Exception ex) { ErrorLog.Write("page " + page.Title, ex); }
     }
 
     private void OnTick()
@@ -423,12 +485,15 @@ public sealed class MainWindow : Window
         _miniScore.Text = v.Score.ToString();
         _miniLabel.Text = v.Label;
         _miniLabel.Foreground = Ui.LevelBrush(v.Level);
+        _headScore.Text = $"{v.Score}  {v.Label}";
+        _headScore.Foreground = Ui.LevelBrush(v.Level);
         int unread = App.Hub.Alerts.Count(x => !x.IsRead);
         _bellBadge.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
         _bellCount.Text = unread > 99 ? "99+" : unread.ToString();
         if (IsVisible && WindowState != WindowState.Minimized)
         {
-            _current?.OnTick();
+            try { _current?.OnTick(); }
+            catch (Exception ex) { ErrorLog.Write("tick " + _current?.Title, ex); }
             if (Loc.English) Loc.Apply(this); // texts the pages set after they were built
         }
     }

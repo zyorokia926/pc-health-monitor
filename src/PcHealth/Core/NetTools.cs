@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -16,8 +16,8 @@ public static class Ps
         var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n" + script)))
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
         using var p = Process.Start(psi)!;
-        var read = p.StandardOutput.ReadToEndAsync();
-        _ = p.StandardError.ReadToEndAsync();
+        var read = p.StandardOutput.ReadToEndAsync().Observed();
+        _ = p.StandardError.ReadToEndAsync().Observed();
         var done = await Task.WhenAny(read, Task.Delay(timeoutMs));
         if (done != read) { try { p.Kill(true); } catch (Exception) { } return ""; }
         return await read;
@@ -146,7 +146,7 @@ public static class SpeedTest
         var res = new SpeedResult(DateTime.Now, down, up, ping, jitter);
         var all = History();
         all.Insert(0, res);
-        try { System.IO.File.WriteAllText(File, JsonSerializer.Serialize(all.Take(50).ToList())); } catch (Exception) { }
+        try { SafeFile.Write(File, JsonSerializer.Serialize(all.Take(50).ToList())); } catch (Exception) { }
         return res;
     }
 
@@ -377,7 +377,7 @@ public sealed class OutageLog
     {
         Items.Insert(0, o);
         if (Items.Count > 500) Items.RemoveRange(500, Items.Count - 500);
-        try { System.IO.File.WriteAllText(File, JsonSerializer.Serialize(Items)); } catch (Exception) { }
+        try { SafeFile.Write(File, JsonSerializer.Serialize(Items)); } catch (Exception) { }
         return o;
     }
 
@@ -499,7 +499,7 @@ public static class Firewall
         return new();
     }
 
-    private static void Save(List<string> l) { try { System.IO.File.WriteAllText(File, JsonSerializer.Serialize(l)); } catch (Exception) { } }
+    private static void Save(List<string> l) { try { SafeFile.Write(File, JsonSerializer.Serialize(l)); } catch (Exception) { } }
 
     private static string Q(string s) => "'" + s.Replace("'", "''") + "'";
 

@@ -1,7 +1,7 @@
-# PC健康モニター コード地図 (CODEMAP)
+﻿# PC健康モニター コード地図 (CODEMAP)
 
 コードを探す前にまずここを見る。ファイルを足した・消した・役割を変えたら、この地図も直す。
-(2026-12-07 時点 / v1.3.4 / 約 2.2 万行)
+(2026-12-07 時点 / v1.4.0 / 約 2.2 万行)
 
 ## 全体
 
@@ -9,19 +9,20 @@
 - 名前空間: `PcHealth` / `PcHealth.Core` / `PcHealth.Controls` / `PcHealth.Pages`
 - 画面の文字は日本語で書く。英語表示は `Assets/en.json` (日本語→英語の表) で `Core/Loc.cs` が差し替える。**新しい固定文言を足したら en.json にも足す。**
 - バージョンは `src/PcHealth/PcHealth.csproj` の `<Version>`。
+- **外部と通信する処理を足したら**、`Pages/SettingsPage.cs` の「プライバシーと通信」の一覧も直す (売り物としての約束。実際と食い違わせない)。
 
 ## フォルダ
 
 | 場所 | 中身 |
 |---|---|
-| `src/PcHealth/` | 本体。`App.xaml.cs` (起動), `MainWindow.cs` (サイドバー+ページ切替), `Tray.cs`, `WidgetWindow.cs` (デスクトップウィジェット), `SetupWindow.cs` (インストール画面) |
+| `src/PcHealth/` | 本体。`App.xaml.cs` (起動・全体の例外の記録・閉じたらメモリを返す), `MainWindow.cs` (サイドバー+ページ切替。高さ 900 未満ではサイドバーを詰め、スコアをヘッダーに出す), `WelcomeOverlay.cs` (初回のようこそ画面。`Settings.WelcomeDone`), `Tray.cs`, `WidgetWindow.cs` (デスクトップウィジェット), `SetupWindow.cs` (インストール画面) |
 | `src/PcHealth/Core/` | 計測・判定・保存などの中身 (画面なし) |
 | `src/PcHealth/Pages/` | サイドバーの各ページ (`IPage` を実装) |
 | `src/PcHealth/Controls/` | 自作の描画部品 (グラフ, ガラス背景, 3D LAN 図) |
 | `src/PcHealth/Themes/` | `Theme.xaml` (暗い) と `Light.xaml` (明るい)。**Light.xaml は手で直さない**: `tools/make_light.py` が Theme.xaml の色を置換して作る |
 | `src/PcHealth/Assets/` | `app.ico`, `en.json` (どちらも埋め込みリソース) |
 | `tools/` | `build.ps1` (ビルド, エラーだけ表示), `publish.ps1` (dist に単一 exe + update.json), `make_light.py`, `make-icon.ps1` |
-| `dist/` | 配布物: `PcHealth.exe`, `PC健康モニター セットアップ.exe` (同じ物), `update.json` (自動更新用: version/url/sha256) |
+| `dist/` | 配布物: `PcHealth.exe`, `PC健康モニター セットアップ.exe` (同じ物, .NET 同梱の単体 exe 約 67 MB。ランタイム不要), `update.json` (自動更新用: version/url/sha256) |
 | `build.log` | 最後のビルドの記録 |
 | `../PcHealthApp_backup_20261207/` | v1.3.3 時点の丸ごとバックアップ。**編集しない・検索対象から外す** |
 | `../WoL設定チェック.ps1` | 起こされる側の PC で Wake-on-LAN 設定を読むだけのチェック (アプリとは別) |
@@ -36,6 +37,7 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 ## 起動の流れと引数 (`App.xaml.cs`)
 
 - `--clean-test <dir>` / `--report-test <path> [--weekly]`: テスト用フック
+- `--shots <dir> [key,key…]`: 全ページ (または指定ページ) を順に開いて `<key>.png` を保存し、最後に `memory.txt` (開いた時/トレイに閉じた後のメモリとエラー数) を書いて終了。二重起動チェックを外すので、インストール版が動いていても使える。exe の隣に `portable.txt` を置くと本物の設定を汚さない
 - `--uninstall [--quiet]`, `--quiet` (サイレントインストール): `Core/Installer.cs`
 - `--minimized`, `--widget`, `--page <key>`: 起動時の表示
 - 二重起動時は既存のウィンドウを前に出す。
@@ -55,7 +57,8 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 ## 保存先
 
 - `Core/Common.cs` の `Paths.Data` = `%LOCALAPPDATA%\PcHealth` (exe の隣に `portable.txt` があれば `exe隣\PcHealthData`)
-- 読み書きは `Store.Load<T>("x.json")` / `Store.Save`。設定は `settings.json` (`Core/Settings.cs`, ウィジェット設定は `WidgetConfig`)
+- 読み書きは `Store.Load<T>("x.json")` / `Store.Save`。**JSON を直接 `File.WriteAllText` しない**: `SafeFile.Write` (tmp に書いてディスクへ確定 → 差し替え。停電でも空ファイルにならない) を使う。`Store` と `settings.json` は `.bak` を残し、壊れていたら `.bak` から読む (`SafeFile.LoadJson`)。
+- アプリ自身のエラーは `ErrorLog.Write(場所, 例外)` → `error.log` (同じエラーは1分に1回、512 KB で `error.old.log` へ)。Task.WhenAny で時間切れにして置き去りにするタスクには `.Observed()` を付ける (付けないと後で「未監視の例外」として記録される)。設定は `settings.json` (`Core/Settings.cs`, ウィジェット設定は `WidgetConfig`)
 - 長期記録: `Recorder.cs` が `history\yyyy-MM-dd.csv` に1分1行
 - 主な json → 担当ファイル: devices/oui.csv=LanScanner, lan-history=LanPresence, energy/energy-days=PowerMeter/Recorder, outages/speedtests/wifi-signal/blocked=NetTools, latency_heat=NetWatch, bench/fans/usb_log=Devices, baseline/syschanges=Security, changes=Common(ChangeLog), throttle/extensions=Diag, disk-errors/windows-update=Checkup, diskfree=Tidy, ssd-wear=Hardware, app-update-skip=AppUpdates
 
@@ -89,6 +92,8 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 | sensors | センサー・詳細 | `SensorsPage.cs` | Probe, SystemSampler |
 | settings | 設定 | `SettingsPage.cs` | Settings, Hotkey, Updater, Installer |
 
+ページを作るときに例外が出ると `Pages/ErrorPage.cs` (もう一度開く・エラーをコピー) が代わりに出る。
+
 新しいページを足すとき: `Pages/XxxPage.cs` (`UserControl, IPage`) を作り、`MainWindow.cs` の項目一覧 (38行目付近) と `switch` (374行目付近) の両方に足す。
 
 ## Core ファイル早見表 (中の型)
@@ -99,7 +104,7 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 | Automation | Rule, ScheduledJob, Automation, Metrics, Plans |
 | Checkup | Finding, Backup, TempWatch, DiskHealth, Updates/Driver, Resident, Weekly/WeekSummary |
 | Cleaner | CleanItem, Cleaner (完全削除), SizeScanner/SizeNode (フォルダ地図) |
-| Common | Paths, J (PowerShell の JSON), Store, EventReader/Ev, ChangeLog/Change (元に戻す履歴), Recycle, Ask |
+| Common | Paths, J (PowerShell の JSON), Store, SafeFile (停電に強い保存), ErrorLog (error.log), EventReader/Ev, ChangeLog/Change (元に戻す履歴), Recycle, Ask, TaskExt (.Observed) |
 | Connections | Conn, Connections (TCP/UDP 表 + 逆引き) |
 | Devices | Bench, FanLog, Monitors, UsbLog, DeviceBatteries, UpsWatch, BandCompare |
 | Diag | Elevated (UAC 実行), Battery, WhySlow, MemoryErrors, BootBreakdown, SleepInfo, HeatTrend, Throttle, PowerLoss, Reliability, Extensions |

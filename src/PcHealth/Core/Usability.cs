@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -290,7 +290,7 @@ public static class Transfer
             foreach (var w in s.Widgets) w.Left = w.Top = null;
             s.SeenEvents = App.Settings.SeenEvents;
             s.KnownCountries = App.Settings.KnownCountries;
-            File.WriteAllText(Paths.File("settings.json"), JsonSerializer.Serialize(s, new JsonSerializerOptions { WriteIndented = true }));
+            SafeFile.Write(Paths.File("settings.json"), JsonSerializer.Serialize(s, new JsonSerializerOptions { WriteIndented = true }));
             return null;
         }
         catch (Exception ex) { return "読み込めませんでした: " + ex.Message; }
@@ -311,7 +311,7 @@ public static class Transfer
             }
             foreach (var sub in new[] { "runtimes", "ja", "Themes" }.Select(d => Path.Combine(src, d)).Where(Directory.Exists))
                 CopyDir(sub, Path.Combine(folder, Path.GetFileName(sub)));
-            File.WriteAllText(Path.Combine(folder, Paths.PortableMarker), "このファイルがあると、PC健康モニターは設定と記録をこのフォルダーの PcHealthData に保存します。\r\n消すと、ふつうの版と同じく %LOCALAPPDATA%\\PcHealth を使います。\r\n動かすには .NET デスクトップ ランタイム 10 が必要です。\r\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(folder, Paths.PortableMarker), "このファイルがあると、PC健康モニターは設定と記録をこのフォルダーの PcHealthData に保存します。\r\n消すと、ふつうの版と同じく %LOCALAPPDATA%\\PcHealth を使います。\r\n.NET は exe の中に入っているので、ほかに入れるものはありません。\r\n", Encoding.UTF8);
             if (withSettings)
             {
                 App.Settings.Save();
