@@ -40,3 +40,7 @@ powershell -File tools/publish.ps1    # dist/ に単体 exe と update.json を�
 
 - `tools/WoL設定チェック.ps1`: Wake-on-LAN で起こされる側の PC で、設定を読むだけのチェック (何も変更しません)。
 - 外部との通信の一覧は、アプリの「設定」→「プライバシーと通信」に書いてあります。
+
+## ライセンス
+
+[MIT License](LICENSE)
