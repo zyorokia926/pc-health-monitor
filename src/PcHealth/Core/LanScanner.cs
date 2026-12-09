@@ -258,6 +258,28 @@ public sealed class LanScanner
 
     private static IPAddress FromUint(uint v) => new(new[] { (byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v });
 
+    /// <summary>Index of the network adapter that owns this address (for the neighbour table), or -1.</summary>
+    private static int AdapterIndex(IPAddress self)
+    {
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            try
+            {
+                var props = ni.GetIPProperties();
+                if (props.UnicastAddresses.Any(u => u.Address.Equals(self))) return props.GetIPv4Properties()?.Index ?? -1;
+            }
+            catch (Exception) { }
+        return -1;
+    }
+
+    /// <summary>
+    /// Finds the devices in about two seconds:
+    /// 1. what Windows already knows (its neighbour table: devices that answered within the last half minute) shows at once;
+    ///    older entries are asked again, so a device that has left is not counted;
+    /// 2. every other address gets one tiny packet, which makes Windows ask "who has this address?" (ARP) for all of them
+    ///    at the same time; the answers show up in the table within milliseconds (a sleeping phone answers Windows'
+    ///    second question, about a second later);
+    /// 3. names (DNS, NetBIOS, mDNS, UPnP) are looked up for each device as soon as it appears, with short time limits.
+    /// </summary>
     /// <returns>Devices seen for the first time in this scan.</returns>
     public async Task<List<LanDevice>> Scan(CancellationToken ct = default)
     {
@@ -266,6 +288,7 @@ public sealed class LanScanner
         Progress = 0;
         Changed?.Invoke();
         var newOnes = new List<LanDevice>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var net = PrimaryNetwork();
@@ -275,56 +298,31 @@ public sealed class LanScanner
             uint mask = p == 0 ? 0 : uint.MaxValue << (32 - p);
             uint baseAddr = ToUint(self) & mask;
             uint count = (uint)(1L << (32 - p)) - 2;
+            uint first = baseAddr + 1, last = baseAddr + count;
             Subnet = $"{FromUint(baseAddr)}/{p}";
+            int ifIndex = AdapterIndex(self);
+            var dns = PrivateDnsServers(self);
 
             // UPnP answers arrive while the sweep runs
-            var ssdpTask = Ssdp(self, ct);
+            var upnp = new ConcurrentDictionary<string, Upnp>();
+            var ssdpTask = Ssdp(self, upnp, ct);
 
-            var found = new ConcurrentDictionary<string, string>(); // ip -> mac
-            int done = 0;
-            using var gate = new SemaphoreSlim(64);
-            var tasks = new List<Task>();
-            for (uint i = 1; i <= count; i++)
-            {
-                var ip = FromUint(baseAddr + i);
-                await gate.WaitAsync(ct);
-                tasks.Add(Task.Run(() =>
-                {
-                    try
-                    {
-                        var mac = new byte[6];
-                        int len = 6;
-                        if (Native.SendARP(BitConverter.ToUInt32(ip.GetAddressBytes(), 0), 0, mac, ref len) == 0 && len == 6)
-                            found[ip.ToString()] = string.Join(":", mac.Select(b => b.ToString("X2")));
-                    }
-                    finally
-                    {
-                        gate.Release();
-                        Progress = Interlocked.Increment(ref done) / (double)count * 0.7;
-                    }
-                }, ct));
-                if (i % 32 == 0) Changed?.Invoke();
-            }
-            await Task.WhenAll(tasks);
-
-            // this PC is never in its own ARP answers
-            var selfNic = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.GetIPProperties().UnicastAddresses.Any(u => u.Address.Equals(self)));
-            if (selfNic != null)
-                found[self.ToString()] = string.Join(":", selfNic.GetPhysicalAddress().GetAddressBytes().Select(b => b.ToString("X2")));
-
-            var ssdp = await ssdpTask;
             var now = DateTime.Now;
             bool firstEver;
+            HashSet<string> wasOnline;
             lock (_lock)
             {
                 firstEver = _known.Count == 0;
-                foreach (var d in _known.Values) d.Online = false;
+                wasOnline = _known.Values.Where(d => d.Online && !d.IsSelf).Select(d => d.Mac).ToHashSet(StringComparer.OrdinalIgnoreCase);
             }
+            var found = new ConcurrentDictionary<uint, string>(); // ip -> mac
+            var naming = new List<Task>();
 
-            var work = new List<Task>();
-            int named = 0;
-            foreach (var (ip, mac) in found)
+            void Found(uint ipNum, string mac)
             {
+                if (!found.TryAdd(ipNum, mac)) return;
+                var ip = FromUint(ipNum);
+                string ipText = ip.ToString();
                 LanDevice d;
                 lock (_lock)
                 {
@@ -335,38 +333,130 @@ public sealed class LanScanner
                         if (!firstEver) { d.IsNew = true; newOnes.Add(d); }
                     }
                 }
-                d.Ip = ip;
+                d.Ip = ipText;
                 d.LastSeen = now;
                 d.Online = true;
-                d.IsSelf = ip == self.ToString();
-                d.IsGateway = gateway != null && ip == gateway.ToString();
+                d.IsSelf = ip.Equals(self);
+                d.IsGateway = gateway != null && ip.Equals(gateway);
                 d.Vendor = VendorOf(mac) ?? d.Vendor;
-                if (ssdp.TryGetValue(ip, out var up))
+                var dev = d;
+                var t = Task.Run(() => Identify(dev, ip, dns), ct);
+                lock (naming) naming.Add(t);
+                Changed?.Invoke();
+            }
+
+            // this PC is never in its own neighbour table
+            var selfNic = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.GetIPProperties().UnicastAddresses.Any(u => u.Address.Equals(self)));
+            if (selfNic != null)
+                Found(ToUint(self), string.Join(":", selfNic.GetPhysicalAddress().GetAddressBytes().Select(b => b.ToString("X2"))));
+
+            var verify = new List<Task>();
+            if (ifIndex >= 0)
+            {
+                // 1. devices Windows heard from just now; older entries are asked again (on their own threads: it blocks)
+                var asked = new HashSet<uint>();
+                foreach (var e in Neighbors.Read(ifIndex))
                 {
+                    if (e.Ip < first || e.Ip > last) continue;
+                    if (e.State is Neighbors.Reachable or Neighbors.Permanent) Found(e.Ip, e.Mac);
+                    else if (e.State is Neighbors.Stale or Neighbors.Delay or Neighbors.Probe)
+                    {
+                        asked.Add(e.Ip);
+                        uint ipNum = e.Ip;
+                        verify.Add(Task.Factory.StartNew(() => { if (Neighbors.Resolve(ipNum, ifIndex) is string m) Found(ipNum, m); },
+                            ct, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+                    }
+                }
+
+                // 2. one packet to every other address; Windows asks them all (ARP) and we watch the answers come in.
+                //    Windows keeps at most 256 neighbours per adapter, so bigger networks than a /24 go in blocks
+                var rest = new List<uint>();
+                for (uint a = first; a <= last; a++)
+                    if (!found.ContainsKey(a) && !asked.Contains(a)) rest.Add(a);
+                const int Block = 254;
+                int blocks = Math.Max(1, (rest.Count + Block - 1) / Block);
+                using var udp = new UdpClient(new IPEndPoint(self, 0));
+                var nudge = new byte[1];
+                for (int b = 0; b < blocks; b++)
+                {
+                    foreach (var a in rest.Skip(b * Block).Take(Block))
+                        try { udp.Send(nudge, 1, new IPEndPoint(FromUint(a), 9)); } catch (Exception) { } // 9 = discard
+                    var block = System.Diagnostics.Stopwatch.StartNew();
+                    int before = found.Count;
+                    long lastNew = 0;
+                    while (true)
+                    {
+                        await Task.Delay(70, ct);
+                        foreach (var e in Neighbors.Read(ifIndex))
+                            if (e.Ip >= first && e.Ip <= last && e.State is Neighbors.Reachable or Neighbors.Permanent) Found(e.Ip, e.Mac);
+                        if (found.Count != before) { before = found.Count; lastNew = block.ElapsedMilliseconds; }
+                        long ms = block.ElapsedMilliseconds;
+                        Progress = (b + Math.Min(1, ms / 1300.0)) / blocks * 0.75;
+                        // a sleeping phone answers Windows' second question (sent after 1 s): wait 1.3 s, longer while
+                        // answers still arrive or a device that was here last time has not answered yet, never more than 2.2 s
+                        bool missing = wasOnline.Count > 0 && wasOnline.Except(found.Values, StringComparer.OrdinalIgnoreCase).Any();
+                        if (ms >= 2200 || (ms >= 1300 && ms - lastNew >= 300 && !missing)) break;
+                    }
+                }
+                // the re-asked old entries normally answered long ago; one that has not is not here
+                if (verify.Count > 0) await Task.WhenAny(Task.WhenAll(verify), Task.Delay(300, ct));
+            }
+            else
+            {
+                // no neighbour table (should not happen): ask each address directly
+                using var gate = new SemaphoreSlim(64);
+                var tasks = new List<Task>();
+                for (uint a = first; a <= last; a++)
+                {
+                    uint ipNum = a;
+                    await gate.WaitAsync(ct);
+                    tasks.Add(Task.Factory.StartNew(() =>
+                    {
+                        try
+                        {
+                            var mac = new byte[6];
+                            int len = 6;
+                            if (Native.SendARP(BitConverter.ToUInt32(FromUint(ipNum).GetAddressBytes(), 0), 0, mac, ref len) == 0 && len == 6)
+                                Found(ipNum, string.Join(":", mac.Select(x => x.ToString("X2"))));
+                        }
+                        finally { gate.Release(); }
+                    }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+                }
+                await Task.WhenAll(tasks);
+            }
+
+            // whatever did not answer is offline now
+            var here = new HashSet<string>(found.Values, StringComparer.OrdinalIgnoreCase);
+            lock (_lock)
+                foreach (var d in _known.Values)
+                    if (!here.Contains(d.Mac)) d.Online = false;
+            Progress = 0.8;
+            Changed?.Invoke();
+
+            // UPnP names: what has arrived is used now; a slow device's description fills in when it comes
+            void ApplyUpnp()
+            {
+                foreach (var d in Devices.Where(d => d.Online && upnp.ContainsKey(d.Ip)))
+                {
+                    var up = upnp[d.Ip];
                     d.UpnpName = up.Name ?? d.UpnpName;
                     d.UpnpMaker = up.Maker ?? d.UpnpMaker;
                     d.UpnpModel = up.Model ?? d.UpnpModel;
                     d.UpnpType = up.Type ?? d.UpnpType;
                 }
-                var dev = d;
-                var addr = IPAddress.Parse(ip);
-                work.Add(Task.Run(async () =>
-                {
-                    await Task.WhenAll(
-                        PingOnce(addr).ContinueWith(t => dev.PingMs = t.Result),
-                        ReverseDns(addr).ContinueWith(t => { if (t.Result != null) dev.DnsName = t.Result; }),
-                        NetbiosName(addr).ContinueWith(t => { if (t.Result != null) dev.NetbiosName = t.Result; }),
-                        MdnsName(addr).ContinueWith(t => { if (t.Result != null) dev.MdnsName = t.Result; }));
-                    Progress = 0.7 + Interlocked.Increment(ref named) / (double)Math.Max(1, found.Count) * 0.3;
-                    Changed?.Invoke();
-                }, ct));
             }
-            await Task.WhenAll(work);
+            if (await Task.WhenAny(ssdpTask, Task.Delay((int)Math.Max(1, 1600 - clock.ElapsedMilliseconds), ct)) != ssdpTask)
+                _ = ssdpTask.ContinueWith(_ => { ApplyUpnp(); Save(); Changed?.Invoke(); }, TaskScheduler.Default);
+            ApplyUpnp();
+            Task[] pending;
+            lock (naming) pending = naming.ToArray();
+            await Task.WhenAll(pending);
             LastScan = DateTime.Now;
+            LastScanMs = clock.ElapsedMilliseconds;
             Save();
         }
         catch (OperationCanceledException) { }
-        catch (Exception) { }
+        catch (Exception ex) { ErrorLog.Write("LanScanner.Scan", ex); }
         finally
         {
             IsScanning = false;
@@ -374,6 +464,31 @@ public sealed class LanScanner
             Changed?.Invoke();
         }
         return newOnes;
+    }
+
+    /// <summary>How long the last full scan took.</summary>
+    public long LastScanMs { get; private set; }
+
+    /// <summary>Ping time and names of one device, all asked at once with short time limits (LAN devices answer in milliseconds).</summary>
+    private async Task Identify(LanDevice dev, IPAddress addr, IPAddress[] dns)
+    {
+        await Task.WhenAll(
+            PingOnce(addr).ContinueWith(t => dev.PingMs = t.Result),
+            ReverseDns(addr, dns).ContinueWith(t => { if (t.Result != null) dev.DnsName = t.Result; }),
+            NetbiosName(addr).ContinueWith(t => { if (t.Result != null) dev.NetbiosName = t.Result; }),
+            MdnsName(addr).ContinueWith(t => { if (t.Result != null) dev.MdnsName = t.Result; }));
+        Changed?.Invoke();
+    }
+
+    /// <summary>The adapter's DNS servers that are inside the home network (usually the router).</summary>
+    private static IPAddress[] PrivateDnsServers(IPAddress self)
+    {
+        try
+        {
+            var ni = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.GetIPProperties().UnicastAddresses.Any(u => u.Address.Equals(self)));
+            return ni?.GetIPProperties().DnsAddresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork && Connections.IsPrivate(a)).Take(2).ToArray() ?? Array.Empty<IPAddress>();
+        }
+        catch (Exception) { return Array.Empty<IPAddress>(); }
     }
 
     /// <summary>Checks a few well-known ports on one device to tell what it is. Only on request.</summary>
@@ -402,7 +517,7 @@ public sealed class LanScanner
         try
         {
             using var ping = new Ping();
-            var r = await ping.SendPingAsync(ip, 800);
+            var r = await ping.SendPingAsync(ip, 600);
             return r.Status == IPStatus.Success ? r.RoundtripTime : null;
         }
         catch (Exception)
@@ -411,12 +526,18 @@ public sealed class LanScanner
         }
     }
 
-    private static async Task<string?> ReverseDns(IPAddress ip)
+    /// <summary>The DNS name of an address: asked straight to the home router's DNS (a PTR question), else through Windows.</summary>
+    private static async Task<string?> ReverseDns(IPAddress ip, IPAddress[] servers)
     {
+        if (servers.Length > 0)
+        {
+            var answers = await Task.WhenAll(servers.Select(s => Ptr(ip, new IPEndPoint(s, 53), dns: true, 700)));
+            return answers.FirstOrDefault(a => a != null);
+        }
         try
         {
             var t = Dns.GetHostEntryAsync(ip).Observed();
-            if (await Task.WhenAny(t, Task.Delay(2500)) != t || !t.IsCompletedSuccessfully) return null;
+            if (await Task.WhenAny(t, Task.Delay(1500)) != t || !t.IsCompletedSuccessfully) return null;
             var h = t.Result.HostName;
             return h == ip.ToString() ? null : h;
         }
@@ -440,7 +561,7 @@ public sealed class LanScanner
             using var udp = new UdpClient(AddressFamily.InterNetwork);
             await udp.SendAsync(q, q.Length, new IPEndPoint(ip, 137));
             var recv = udp.ReceiveAsync().Observed();
-            if (await Task.WhenAny(recv, Task.Delay(1200)) != recv) return null;
+            if (await Task.WhenAny(recv, Task.Delay(600)) != recv) return null;
             var b = recv.Result.Buffer;
             if (b.Length < 57) return null;
             int n = b[56];
@@ -456,40 +577,55 @@ public sealed class LanScanner
         return null;
     }
 
-    private static async Task<string?> MdnsName(IPAddress ip)
+    private static Task<string?> MdnsName(IPAddress ip) => Ptr(ip, new IPEndPoint(ip, 5353), dns: false, 700);
+
+    /// <summary>
+    /// Asks one server "what is the name of this address?" (a PTR question for x.x.x.x.in-addr.arpa).
+    /// dns: an ordinary DNS server (port 53); otherwise the device itself over mDNS (port 5353, answer sent back directly).
+    /// </summary>
+    private static async Task<string?> Ptr(IPAddress ip, IPEndPoint server, bool dns, int timeoutMs)
     {
         var parts = ip.GetAddressBytes();
         string qname = $"{parts[3]}.{parts[2]}.{parts[1]}.{parts[0]}.in-addr.arpa";
-        var q = new List<byte> { 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0 };
+        ushort id = dns ? (ushort)Random.Shared.Next(1, 65535) : (ushort)0;
+        var q = new List<byte> { (byte)(id >> 8), (byte)id, (byte)(dns ? 0x01 : 0x00), 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }; // DNS: recursion desired
         foreach (var label in qname.Split('.'))
         {
             q.Add((byte)label.Length);
             q.AddRange(Encoding.ASCII.GetBytes(label));
         }
-        q.AddRange(new byte[] { 0, 0x00, 0x0C, 0x80, 0x01 }); // PTR, unicast-response IN
+        q.AddRange(new byte[] { 0, 0x00, 0x0C, (byte)(dns ? 0x00 : 0x80), 0x01 }); // PTR, IN (mDNS: unicast answer wanted)
         try
         {
             using var udp = new UdpClient(AddressFamily.InterNetwork);
-            await udp.SendAsync(q.ToArray(), q.Count, new IPEndPoint(ip, 5353));
-            var recv = udp.ReceiveAsync().Observed();
-            if (await Task.WhenAny(recv, Task.Delay(1200)) != recv) return null;
-            var b = recv.Result.Buffer;
-            if (b.Length < 12) return null;
-            int qd = b[4] << 8 | b[5], an = b[6] << 8 | b[7];
-            int pos = 12;
-            for (int i = 0; i < qd; i++) { ReadName(b, ref pos); pos += 4; }
-            for (int i = 0; i < an && pos < b.Length; i++)
+            await udp.SendAsync(q.ToArray(), q.Count, server);
+            var until = Environment.TickCount64 + timeoutMs;
+            while (true)
             {
-                ReadName(b, ref pos);
-                int type = b[pos] << 8 | b[pos + 1];
-                int rdlen = b[pos + 8] << 8 | b[pos + 9];
-                pos += 10;
-                if (type == 12)
+                var recv = udp.ReceiveAsync().Observed();
+                long left = until - Environment.TickCount64;
+                if (left <= 0 || await Task.WhenAny(recv, Task.Delay((int)left)) != recv) return null;
+                var b = recv.Result.Buffer;
+                if (b.Length < 12) continue;
+                if (dns && ((b[0] << 8 | b[1]) != id || (b[3] & 0x0F) != 0)) { if ((b[0] << 8 | b[1]) == id) return null; continue; } // not ours / no such name
+                int qd = b[4] << 8 | b[5], an = b[6] << 8 | b[7];
+                int pos = 12;
+                for (int i = 0; i < qd; i++) { ReadName(b, ref pos); pos += 4; }
+                for (int i = 0; i < an && pos + 10 <= b.Length; i++)
                 {
-                    int p2 = pos;
-                    return ReadName(b, ref p2).TrimEnd('.');
+                    ReadName(b, ref pos);
+                    int type = b[pos] << 8 | b[pos + 1];
+                    int rdlen = b[pos + 8] << 8 | b[pos + 9];
+                    pos += 10;
+                    if (type == 12)
+                    {
+                        int p2 = pos;
+                        var name = ReadName(b, ref p2).TrimEnd('.');
+                        return name.Length > 0 ? name : null;
+                    }
+                    pos += rdlen;
                 }
-                pos += rdlen;
+                return null;
             }
         }
         catch (Exception) { }
@@ -522,57 +658,71 @@ public sealed class LanScanner
 
     private sealed record Upnp(string? Name, string? Maker, string? Model, string? Type);
 
-    private static async Task<Dictionary<string, Upnp>> Ssdp(IPAddress local, CancellationToken ct)
+    /// <summary>UPnP descriptions already read (by their address), so a scan does not fetch them again.</summary>
+    private static readonly ConcurrentDictionary<string, Upnp> Descriptions = new();
+
+    /// <summary>
+    /// Asks UPnP devices to announce themselves (SSDP) and reads each one's description as soon as it answers.
+    /// Devices answer within the MX time (1 s); listening stops after 1.4 s. Results go into <paramref name="result"/> (by IP) as they come.
+    /// </summary>
+    private static async Task Ssdp(IPAddress local, ConcurrentDictionary<string, Upnp> result, CancellationToken ct)
     {
-        var locations = new ConcurrentDictionary<string, string>();
+        var fetches = new List<Task>();
+        var seen = new HashSet<string>();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(1.5) };
         try
         {
             using var udp = new UdpClient(new IPEndPoint(local, 0));
-            var msg = Encoding.ASCII.GetBytes("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n");
+            var msg = Encoding.ASCII.GetBytes("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n");
             var target = new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900);
             await udp.SendAsync(msg, msg.Length, target);
-            await Task.Delay(200, ct);
-            await udp.SendAsync(msg, msg.Length, target);
-            var until = DateTime.Now.AddSeconds(3.5);
-            while (DateTime.Now < until)
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            bool again = false;
+            Task<UdpReceiveResult>? recv = null;
+            while (true)
             {
-                var recv = udp.ReceiveAsync().Observed();
-                var left = until - DateTime.Now;
-                if (left <= TimeSpan.Zero || await Task.WhenAny(recv, Task.Delay(left, ct)) != recv) break;
+                long left = 1400 - clock.ElapsedMilliseconds;
+                if (left <= 0) break;
+                if (!again && clock.ElapsedMilliseconds >= 150) { again = true; await udp.SendAsync(msg, msg.Length, target); } // multicast can drop one
+                recv ??= udp.ReceiveAsync().Observed();
+                long wait = again ? left : Math.Min(left, 150 - clock.ElapsedMilliseconds);
+                if (await Task.WhenAny(recv, Task.Delay((int)Math.Max(1, wait), ct)) != recv) continue;
                 var r = recv.Result;
+                recv = null;
                 var text = Encoding.ASCII.GetString(r.Buffer);
                 var loc = text.Split("\r\n").FirstOrDefault(l => l.StartsWith("LOCATION:", StringComparison.OrdinalIgnoreCase));
                 if (loc == null) continue;
                 var url = loc[9..].Trim();
                 var ip = r.RemoteEndPoint.Address.ToString();
                 // only fetch descriptions the device serves about itself
-                if (Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Host == ip && Connections.IsPrivate(r.RemoteEndPoint.Address))
-                    locations.TryAdd(ip, url);
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Host != ip || !Connections.IsPrivate(r.RemoteEndPoint.Address) || !seen.Add(ip)) continue;
+                if (Descriptions.TryGetValue(url, out var known)) { result[ip] = known; continue; }
+                fetches.Add(Describe(http, ip, url, result, ct));
             }
         }
         catch (Exception) { }
+        await Task.WhenAll(fetches);
+    }
 
-        var result = new ConcurrentDictionary<string, Upnp>();
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
-        await Task.WhenAll(locations.Select(async kv =>
+    private static async Task Describe(HttpClient http, string ip, string url, ConcurrentDictionary<string, Upnp> result, CancellationToken ct)
+    {
+        try
         {
-            try
+            var xml = await http.GetStringAsync(url, ct);
+            var doc = XDocument.Parse(xml);
+            var dev = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "device");
+            if (dev == null) return;
+            string? Get(string n) => dev.Elements().FirstOrDefault(e => e.Name.LocalName == n)?.Value?.Trim() is { Length: > 0 } v ? v : null;
+            var type = Get("deviceType");
+            if (type != null)
             {
-                var xml = await http.GetStringAsync(kv.Value, ct);
-                var doc = XDocument.Parse(xml);
-                var dev = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "device");
-                if (dev == null) return;
-                string? Get(string n) => dev.Elements().FirstOrDefault(e => e.Name.LocalName == n)?.Value?.Trim() is { Length: > 0 } v ? v : null;
-                var type = Get("deviceType");
-                if (type != null)
-                {
-                    var bits = type.Split(':');
-                    type = bits.Length >= 4 ? bits[3] : type;
-                }
-                result[kv.Key] = new Upnp(Get("friendlyName"), Get("manufacturer"), Get("modelName") ?? Get("modelDescription"), type);
+                var bits = type.Split(':');
+                type = bits.Length >= 4 ? bits[3] : type;
             }
-            catch (Exception) { }
-        }));
-        return new Dictionary<string, Upnp>(result);
+            var up = new Upnp(Get("friendlyName"), Get("manufacturer"), Get("modelName") ?? Get("modelDescription"), type);
+            result[ip] = up;
+            Descriptions[url] = up;
+        }
+        catch (Exception) { }
     }
 }

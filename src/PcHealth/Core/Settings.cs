@@ -6,6 +6,10 @@ namespace PcHealth.Core;
 public sealed class Settings
 {
     public bool StartMinimized { get; set; } = false;
+    /// <summary>Show the start-up logo when the window opens at start-up.</summary>
+    public bool Splash { get; set; } = true;
+    /// <summary>With two or more monitors, open the main window on one that is not the primary monitor.</summary>
+    public bool OpenOnSecondary { get; set; } = true;
     /// <summary>The first-run guide was closed (set at once for people who used an older version).</summary>
     public bool WelcomeDone { get; set; }
     public bool CloseToTray { get; set; } = true;

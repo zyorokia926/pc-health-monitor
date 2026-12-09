@@ -43,7 +43,7 @@ public sealed class LanPage : UserControl, IPage
         _detailCard.Visibility = Visibility.Collapsed;
         // 3D view: the space itself plus a short how-to in the corner
         _spaceBox.Children.Add(_space);
-        _spaceBox.Children.Add(B.T("ドラッグで回転・傾き  ・  ホイールで拡大・縮小  ・  機器をクリックで詳細", "Label", 11.5).With(t =>
+        _spaceBox.Children.Add(B.T("ドラッグで回転・傾き  ・  ホイールで拡大・縮小  ・  機器をクリックで詳細  ・  ダブルクリックで元の視点", "Label", 11.5).With(t =>
         {
             t.HorizontalAlignment = HorizontalAlignment.Right; t.VerticalAlignment = VerticalAlignment.Bottom; t.Margin = new Thickness(0, 0, 14, 12); t.IsHitTestVisible = false;
         }));
@@ -107,12 +107,23 @@ public sealed class LanPage : UserControl, IPage
         _progress.Visibility = lan.IsScanning ? Visibility.Visible : Visibility.Collapsed;
         _scanBtn.IsEnabled = !lan.IsScanning;
         _ouiBtn.Visibility = lan.HasOui ? Visibility.Collapsed : Visibility.Visible;
-        if (_pending && DateTime.Now - _lastBuild > TimeSpan.FromMilliseconds(600)) Build();
+        _space.Scanning = lan.IsScanning;
+        _space.Progress = lan.Progress;
+        if (_pending && DateTime.Now - _lastBuild > BuildGap) Build();
     }
+
+    /// <summary>The 3D view is cheap to update, so devices appear there one by one while a scan runs.</summary>
+    private TimeSpan BuildGap => TimeSpan.FromMilliseconds(_filter == "space" ? 200 : 600);
 
     public void OnSlow()
     {
-        if (DateTime.Now - _lastBuild < TimeSpan.FromMilliseconds(600)) { _pending = true; return; }
+        _space.Scanning = App.Hub.Lan.IsScanning;
+        _space.Progress = App.Hub.Lan.Progress;
+        if (DateTime.Now - _lastBuild < BuildGap)
+        {
+            if (!_pending) { _pending = true; _ = Dispatcher.BeginInvoke(async () => { await Task.Delay(BuildGap); if (_pending) Build(); }); }
+            return;
+        }
         Build();
     }
 
@@ -136,6 +147,7 @@ public sealed class LanPage : UserControl, IPage
         if (space)
         {
             _space.Selected = _selected;
+            _space.Subnet = lan.Subnet;
             _space.SetDevices(all);
             ShowDetails();
             return;
@@ -147,7 +159,7 @@ public sealed class LanPage : UserControl, IPage
     }
 
     /// <summary>New = appeared after the very first scan (devices of the first scan are the baseline, not "new").</summary>
-    private static bool IsRecent(LanDevice d, IReadOnlyCollection<LanDevice> all)
+    internal static bool IsRecent(LanDevice d, IReadOnlyCollection<LanDevice> all)
     {
         if (d.IsSelf) return false;
         if (d.IsNew) return true;

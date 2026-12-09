@@ -349,3 +349,66 @@ internal static class Nvml
         }
     }
 }
+
+/// <summary>
+/// Windows' own table of LAN neighbours (the ARP cache: IPv4 address → hardware address).
+/// Reading it sends nothing; <see cref="Resolve"/> asks one address again.
+/// </summary>
+internal static class Neighbors
+{
+    public const int Unreachable = 0, Incomplete = 1, Probe = 2, Delay = 3, Stale = 4, Reachable = 5, Permanent = 6;
+    private const int RowSize = 88; // MIB_IPNET_ROW2 on x64
+
+    public readonly record struct Entry(uint Ip, string Mac, int State);
+
+    [DllImport("iphlpapi.dll")] private static extern int GetIpNetTable2(ushort family, out IntPtr table);
+    [DllImport("iphlpapi.dll")] private static extern void FreeMibTable(IntPtr table);
+    [DllImport("iphlpapi.dll")] private static extern int ResolveIpNetEntry2(IntPtr row, IntPtr source);
+
+    /// <summary>IPv4 entries of one network adapter that carry a real (unicast) hardware address. Ip is in host order.</summary>
+    public static List<Entry> Read(int ifIndex)
+    {
+        var list = new List<Entry>();
+        if (GetIpNetTable2(2, out var table) != 0 || table == IntPtr.Zero) return list;
+        try
+        {
+            int n = Marshal.ReadInt32(table);
+            var mac = new byte[6];
+            for (int i = 0; i < n; i++)
+            {
+                IntPtr row = table + 8 + i * RowSize;
+                if (Marshal.ReadInt16(row) != 2 || Marshal.ReadInt32(row + 28) != ifIndex) continue;
+                if (Marshal.ReadInt32(row + 72) != 6) continue;
+                Marshal.Copy(row + 40, mac, 0, 6);
+                if ((mac[0] & 1) != 0 || mac.All(b => b == 0)) continue; // broadcast / multicast / not known yet
+                uint ip = (uint)(Marshal.ReadByte(row + 4) << 24 | Marshal.ReadByte(row + 5) << 16 | Marshal.ReadByte(row + 6) << 8 | Marshal.ReadByte(row + 7));
+                list.Add(new Entry(ip, string.Join(":", mac.Select(b => b.ToString("X2"))), Marshal.ReadInt32(row + 76)));
+            }
+        }
+        finally { FreeMibTable(table); }
+        return list;
+    }
+
+    /// <summary>
+    /// Forgets what Windows remembers for this address and asks it again (ARP). Blocks until it answers
+    /// (milliseconds) or Windows gives up (about 3 s). Returns its hardware address, or null.
+    /// </summary>
+    public static string? Resolve(uint ip, int ifIndex)
+    {
+        IntPtr row = Marshal.AllocHGlobal(RowSize);
+        try
+        {
+            for (int i = 0; i < RowSize; i++) Marshal.WriteByte(row, i, 0);
+            Marshal.WriteInt16(row, 2);
+            Marshal.WriteByte(row + 4, (byte)(ip >> 24)); Marshal.WriteByte(row + 5, (byte)(ip >> 16));
+            Marshal.WriteByte(row + 6, (byte)(ip >> 8)); Marshal.WriteByte(row + 7, (byte)ip);
+            Marshal.WriteInt32(row + 28, ifIndex);
+            if (ResolveIpNetEntry2(row, IntPtr.Zero) != 0 || Marshal.ReadInt32(row + 72) != 6) return null;
+            var mac = new byte[6];
+            Marshal.Copy(row + 40, mac, 0, 6);
+            return mac.All(b => b == 0) ? null : string.Join(":", mac.Select(b => b.ToString("X2")));
+        }
+        catch (Exception) { return null; }
+        finally { Marshal.FreeHGlobal(row); }
+    }
+}

@@ -39,6 +39,8 @@ public sealed class SettingsPage : UserControl, IPage
             B.T("起動", "H2"),
             Switch("Windows の起動時に開始する", "サインインすると自動で起動し、通知領域 (タスクバー右下) に常駐します", Settings.StartsWithWindows, v => Settings.StartsWithWindows = v),
             Switch("起動時はウィンドウを開かない", "ウィジェットと通知領域のアイコンだけで起動します", s.StartMinimized, v => s.StartMinimized = v),
+            Switch("起動時にロゴを表示する", "起動したときにロゴの動きを約2秒見せてから、いつもの画面に移ります (クリックで飛ばせます)", s.Splash, v => s.Splash = v),
+            Switch("サブモニターで開く", "モニターが2台以上あるとき、ウィンドウをメインではない方の画面に開きます", s.OpenOnSecondary, v => s.OpenOnSecondary = v),
             Switch("× で閉じても通知領域に残す", "オフにすると、ウィンドウを閉じたときにアプリも終了します", s.CloseToTray, v => s.CloseToTray = v))).Margin(0, 0, 12, 12);
 
         _widgetList = new StackPanel();
@@ -101,7 +103,7 @@ public sealed class SettingsPage : UserControl, IPage
             Choice("グラフに表示する長さ", new[] { ("1 分", 60), ("2 分", 120), ("5 分", 300) }, s.ChartSeconds, v => s.ChartSeconds = v),
             Choice("LAN の機器を自動で調べる間隔", new[] { ("5 分", 5), ("15 分", 15), ("60 分", 60) }, s.LanScanMinutes, v => s.LanScanMinutes = v),
             Switch("ゲームのフレームレート (FPS) を測る", "前に出ているアプリの1秒あたりのコマ数を数えます。開き直すと反映されます", s.FpsEnabled, v => s.FpsEnabled = v),
-            Switch("GPU をできるだけ使わない", "数字やグラフのなめらかな動きとウィジェットの影をやめ、描き直しを1秒に1回ほどに減らします。開き直すと反映されます", s.LowGpu, v => s.LowGpu = v))).Margin(0, 0, 12, 12);
+            Switch("GPU をできるだけ使わない", "数字やグラフのなめらかな動きとウィジェットの影をやめ、描き直しを1秒に1回ほどに減らします。描画にグラフィックス ドライバーを使わないので、メモリも約 50 MB 減ります (「つながっている機器」の 3D 表示を見ている間だけは GPU で 60 コマ/秒で描きます)。開き直すと反映されます", s.LowGpu, v => s.LowGpu = v))).Margin(0, 0, 12, 12);
 
         var dataDir = App.DataDir;
         var about = B.Card(B.V(
@@ -124,7 +126,7 @@ public sealed class SettingsPage : UserControl, IPage
             B.T("自動で行う通信", "Body", 13, bold: true).Margin(0, 4, 0, 2),
             Net("インターネットにつながっているかの確認 (ping)", "1.1.1.1 / 8.8.8.8"),
             Net("通信相手の名前の確認 (DNS の逆引き)", "いま使っている DNS"),
-            Net("LAN の機器さがし (ARP・NetBIOS・mDNS・UPnP)", "家の中のネットワークだけ"),
+            Net("LAN の機器さがし (ARP・DNS・NetBIOS・mDNS・UPnP)", "家の中のネットワークだけ"),
             Net("新しい版の確認 (場所を設定したときだけ)", "更新情報の場所"),
             Net("回線の速さの自動測定 (オンにしたときだけ)", "speed.cloudflare.com"),
             B.T("ボタンを押したときだけ行う通信", "Body", 13, bold: true).Margin(0, 10, 0, 2),

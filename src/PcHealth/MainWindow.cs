@@ -63,7 +63,8 @@ public sealed class MainWindow : Window
     /// <summary>Page keys in sidebar order (used by the screenshot test hook).</summary>
     public static IEnumerable<string> PageKeys => Nav.Select(n => n.Key);
 
-    public MainWindow()
+    /// <param name="splash">Play the start-up logo (<see cref="SplashOverlay"/>) over the window before the usual screen shows.</param>
+    public MainWindow(bool splash = false)
     {
         var s = App.Settings;
         Title = "PC健康モニター";
@@ -78,6 +79,8 @@ public sealed class MainWindow : Window
             Top = t;
         }
         else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        // the move to the secondary monitor is done in pixels once the window handle exists (OnSecondary)
+        if (s.OpenOnSecondary && System.Windows.Forms.Screen.AllScreens.Length > 1) WindowStartupLocation = WindowStartupLocation.Manual;
         if (s.MainMaximized) WindowState = WindowState.Maximized;
         Background = B.Br("Bg");
         FontFamily = B.Res<FontFamily>("UiFont");
@@ -92,6 +95,7 @@ public sealed class MainWindow : Window
         var brand = B.H(logo, B.V(B.T("PC健康モニター", "H2", 15), B.T("System Health Monitor", "Label", 10.5)));
         brand.Margin = new Thickness(20, 22, 12, 22);
         _brand = brand;
+        _logo = logo;
 
         var navPanel = new StackPanel();
         foreach (var (key, glyph, name) in Nav)
@@ -181,9 +185,15 @@ public sealed class MainWindow : Window
             _welcome.Done += CloseWelcome;
             root.Children.Add(_welcome);
         }
+        if (splash)
+        {
+            var sp = new SplashOverlay(_logo);
+            root.Children.Add(sp);
+            ContentRendered += (_, _) => sp.Play();
+        }
         Content = root;
 
-        SourceInitialized += (_, _) => TitleBar();
+        SourceInitialized += (_, _) => { TitleBar(); OnSecondary(); };
         // on short windows the sidebar drops its extras, so more of the menu fits without scrolling
         SizeChanged += (_, _) => Compact(ActualHeight < 900);
         Loaded += (_, _) => Select("overview");
@@ -208,7 +218,7 @@ public sealed class MainWindow : Window
     private WelcomeOverlay? _welcome;
     private readonly Border _miniCard, _headPill;
     private readonly TextBlock _headScore;
-    private readonly FrameworkElement _brand;
+    private readonly FrameworkElement _brand, _logo;
     private bool? _compact;
 
     private void Compact(bool on)
@@ -285,6 +295,39 @@ public sealed class MainWindow : Window
         bool on = App.Current.WidgetVisible;
         _widgetBtn.Content = B.H(B.Icon("", 13).Margin(0, 0, 8, 0), new TextBlock { Text = on ? "ウィジェットを隠す" : "ウィジェットを表示", VerticalAlignment = VerticalAlignment.Center });
     }
+
+    /// <summary>
+    /// Opens the window on a monitor that is not the primary one (setting "サブモニターで開く"): kept where it was if
+    /// that is already a secondary monitor, otherwise centered on the first secondary one. Done in pixels with the
+    /// window handle, so monitors with different scaling land right (WPF resizes the window for the new DPI on the way).
+    /// </summary>
+    private void OnSecondary()
+    {
+        if (!App.Settings.OpenOnSecondary) return;
+        try
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            if (screens.Length < 2) return;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (!GetWindowRect(hwnd, out var r)) return;
+            var here = System.Windows.Forms.Screen.FromRectangle(System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+            if (!here.Primary && here.WorkingArea.Contains(r.Left + 40, r.Top + 20)) return;
+            var wa = screens.Where(x => !x.Primary).OrderBy(x => x.Bounds.X).First().WorkingArea;
+            const uint NoSize = 0x1, NoZOrder = 0x4, NoActivate = 0x10;
+            // first step onto that monitor (the window may be resized for its DPI), then center what it became
+            Native.SetWindowPos(hwnd, IntPtr.Zero, wa.Left + 20, wa.Top + 20, 0, 0, NoSize | NoZOrder | NoActivate);
+            if (!GetWindowRect(hwnd, out r)) return;
+            int w = Math.Min(r.Right - r.Left, wa.Width), h = Math.Min(r.Bottom - r.Top, wa.Height);
+            Native.SetWindowPos(hwnd, IntPtr.Zero, wa.Left + (wa.Width - w) / 2, wa.Top + (wa.Height - h) / 2, w, h, NoZOrder | NoActivate);
+        }
+        catch (Exception ex) { ErrorLog.Write("secondary monitor", ex); }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Rect32 { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out Rect32 rect);
 
     /// <summary>The title bar takes the backdrop's base color, so the glass window reads as one piece.</summary>
     private void TitleBar()

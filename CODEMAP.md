@@ -1,7 +1,7 @@
 ﻿# PC健康モニター コード地図 (CODEMAP)
 
 コードを探す前にまずここを見る。ファイルを足した・消した・役割を変えたら、この地図も直す。
-(2026-12-07 時点 / v1.4.0 / 約 2.2 万行)
+(2026-12-08 時点 / v1.4.1 / 約 2.2 万行)
 
 ## 全体
 
@@ -9,13 +9,14 @@
 - 名前空間: `PcHealth` / `PcHealth.Core` / `PcHealth.Controls` / `PcHealth.Pages`
 - 画面の文字は日本語で書く。英語表示は `Assets/en.json` (日本語→英語の表) で `Core/Loc.cs` が差し替える。**新しい固定文言を足したら en.json にも足す。**
 - バージョンは `src/PcHealth/PcHealth.csproj` の `<Version>`。
+- 軽さ: 「GPU をできるだけ使わない」(`Settings.LowGpu`, 既定オン) では WPF をソフトウェア描画にする (`App.xaml.cs`。GPU ドライバーを読まず約 50 MB 減)。例外は「つながっている機器」の 3D 表示: 表示中だけ `LanSpace3D.SetRunning` が `RenderOptions.ProcessRenderMode` を GPU に戻し、隠れたらソフトウェアに戻す (CPU 描画では約 30 fps が上限のため)。csproj で GC は非コンカレント + `ConserveMemory=5`、配布は ReadyToRun。managed ヒープは 10 MB 前後で、メモリの大半はネイティブ (WPF/ドライバー/単一 exe の展開)。
 - **外部と通信する処理を足したら**、`Pages/SettingsPage.cs` の「プライバシーと通信」の一覧も直す (売り物としての約束。実際と食い違わせない)。
 
 ## フォルダ
 
 | 場所 | 中身 |
 |---|---|
-| `src/PcHealth/` | 本体。`App.xaml.cs` (起動・全体の例外の記録・閉じたらメモリを返す), `MainWindow.cs` (サイドバー+ページ切替。高さ 900 未満ではサイドバーを詰め、スコアをヘッダーに出す), `WelcomeOverlay.cs` (初回のようこそ画面。`Settings.WelcomeDone`), `Tray.cs`, `WidgetWindow.cs` (デスクトップウィジェット), `SetupWindow.cs` (インストール画面) |
+| `src/PcHealth/` | 本体。`App.xaml.cs` (起動・全体の例外の記録・閉じたらメモリを返す), `MainWindow.cs` (サイドバー+ページ切替。高さ 900 未満ではサイドバーを詰め、スコアをヘッダーに出す。`Settings.OpenOnSecondary` ならメインでないモニターに開く: `OnSecondary`), `WelcomeOverlay.cs` (初回のようこそ画面。`Settings.WelcomeDone`), `SplashOverlay.cs` (起動ロゴ約1.9秒→アイコンがサイドバーのロゴへ飛んで通常画面へ。起動時に開くウィンドウと、常駐中に exe をもう一度起動したときだけ。トレイから開くときは出ない。`Settings.Splash`), `Tray.cs`, `WidgetWindow.cs` (デスクトップウィジェット), `SetupWindow.cs` (インストール画面) |
 | `src/PcHealth/Core/` | 計測・判定・保存などの中身 (画面なし) |
 | `src/PcHealth/Pages/` | サイドバーの各ページ (`IPage` を実装) |
 | `src/PcHealth/Controls/` | 自作の描画部品 (グラフ, ガラス背景, 3D LAN 図) |
@@ -25,7 +26,8 @@
 | `dist/` | 配布物: `PcHealth.exe`, `PC健康モニター セットアップ.exe` (同じ物, .NET 同梱の単体 exe 約 67 MB。ランタイム不要), `update.json` (自動更新用: version/url/sha256) |
 | `build.log` | 最後のビルドの記録 |
 | `../PcHealthApp_backup_20261207/` | v1.3.3 時点の丸ごとバックアップ。**編集しない・検索対象から外す** |
-| `../WoL設定チェック.ps1` | 起こされる側の PC で Wake-on-LAN 設定を読むだけのチェック (アプリとは別) |
+| `tools/WoL設定チェック.ps1` | 起こされる側の PC で Wake-on-LAN 設定を読むだけのチェック (アプリとは別。`../WoL設定チェック.ps1` にも同じ物) |
+| `README.md` | GitHub 用の説明 (公開リポジトリ `pc-health-monitor`) |
 
 ## ビルド・配布
 
@@ -38,7 +40,9 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 
 - `--clean-test <dir>` / `--report-test <path> [--weekly]`: テスト用フック
 - `--shots <dir> [key,key…]`: 全ページ (または指定ページ) を順に開いて `<key>.png` を保存し、最後に `memory.txt` (開いた時/トレイに閉じた後のメモリとエラー数) を書いて終了。二重起動チェックを外すので、インストール版が動いていても使える。exe の隣に `portable.txt` を置くと本物の設定を汚さない
-- `--uninstall [--quiet]`, `--quiet` (サイレントインストール): `Core/Installer.cs`
+- `--lan-test <dir>`: 「つながっている機器」を 3D で開き、開いた直後の 5 秒 (カメラが降りてくる間) と、落ち着いた後の 5 秒の CPU 使用率と fps (`LanSpace3D.FramesDrawn`)、重いスレッド上位 3 つ (UI スレッドの番号つき) を測ってから LAN を1回走査 (かかった時間・台数・見つかった順) し、`lan_*.png` と `lan-test.txt` を保存して終了 (二重起動チェックなし)
+- `--splash-shots <dir>`: 起動ロゴ付きでウィンドウを開き、150ms ごとに `splash_NN_xxxms.png` を保存して終了 (二重起動チェックなし)
+- `--uninstall [--quiet]`, `--install --quiet` (サイレントインストール。`--quiet` だけでは入らない): `Core/Installer.cs`
 - `--minimized`, `--widget`, `--page <key>`: 起動時の表示
 - 二重起動時は既存のウィンドウを前に出す。
 
@@ -111,14 +115,14 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 | FastSampler / SystemSampler / ProcessSampler | 計測 (上記) |
 | Fmt | 数値の表示形式 |
 | Fps | ETW で前面アプリの FPS |
-| GpuUsage / Pdh / Native | 低レベル API (Native に Nvml も) |
+| GpuUsage / Pdh / Native | 低レベル API (Native に Nvml, Neighbors = Windows の ARP 表の読み取り・再確認 も) |
 | Hardware | SsdLife, Crash (ブルースクリーン), Boot, UpdateInfo |
 | Health | Issue, Alert, Health (スコア) |
 | Helper | 管理者タスク (SYSTEM) の設置・読み取り |
 | Hotkey | 全体ショートカット (既定 Ctrl+Alt+H) |
 | Hub | 中心 (上記) |
 | Installer | ユーザー単位インストール/アンインストール |
-| LanPresence / LanScanner | LAN の出入り記録 / 機器探索 (ARP, DNS, NetBIOS, mDNS, UPnP) |
+| LanPresence / LanScanner | LAN の出入り記録 / 機器探索 (約 1.5 秒: ARP 表を読む → 全アドレスに小さな UDP を1つずつ送り Windows に一斉に ARP させ、答えを表で拾う。名前は DNS (ルーターに直接 PTR)・NetBIOS・mDNS・UPnP を見つけた順に並行) |
 | Loc | 英語表示 |
 | Models | Level, Snapshot, History, Series, GpuSample, DiskSample, NicSample, ProcInfo… |
 | NetTools | Ps (PowerShell 5.1 実行), NetUsage, SpeedTest, Geo, OutageLog, Wifi/WifiLog, Firewall |
@@ -144,5 +148,5 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 | StatStrip.cs | グラフ下の平均/最高/最低 |
 | Glass.cs | ガラス背景 (GlassBackdrop) |
 | Motion.cs | 動きの量の設定 (描画設定に連動) |
-| LanSpace3D.cs | LAN の 3D 表示 |
+| LanSpace3D.cs | LAN の 3D 表示。中心のルーターは回る正二十面体の光の籠 (辺を火花が走る)・光柱・回るリング・光の筋。機器はガラス球 (ルーター側の縁がルーターの光で光る、底に集光、鋭いハイライト)、オフラインは点線の幽霊。光の線はルーターの色→機器の色のグラデーションで光の粒が流れる。床は映り込み・細かい同心円・種類ごとの色の弧と名札 (`Groups`)・地図のような影の線。数秒ごとの鼓動の波 (触れた機器が光る)、このPC の足元に現在地の波紋、流れ星。走査中はレーダー・波紋・縁の進み具合の弧 (`Progress`)。開くと床が中心から立ち上がる。ラベルは球の下/上/右/左の空いた側に置く (`LayoutLabels`)。左上に台数の輪のパネル、左下に種類の凡例。操作: ドラッグ (離すと慣性)・ホイール・矢印キー/+-/Home、機器クリックでカメラが回り込み少し寄る、空きのダブルクリックで元の視点。空と床は傾き/拡大が変わったときだけ描き直す画像にして保持 (左右に回しても同じに見えるものだけを入れる)。ぼかし光は楕円でなく四角形に丸いグラデーションで描く (軽い)。60 fps 固定: `CompositionTarget.Rendering` をフレーム時刻で間引き、120/240 Hz の画面でも 60 コマ。低 GPU 設定でも表示中だけ GPU 描画 |
 | `Pages/Kit.cs` | ページ共通部品 (カード, 処理中ボタン, チップ選択, 2列スクロール) |

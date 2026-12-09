@@ -8,6 +8,7 @@ python (Join-Path $PSScriptRoot 'make_light.py') | Out-Null
 # .NET ごと exe に入れる (買った人の PC に .NET デスクトップ ランタイムが無くても動く)。圧縮して大きさを抑える
 dotnet publish $proj -c Release -r win-x64 --self-contained true -nologo -v q `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+  -p:PublishReadyToRun=true `
   -p:DebugType=none -o $dist | Out-Null
 if ($LASTEXITCODE -ne 0) { 'exe の作成に失敗しました'; exit 1 }
 $exe = Join-Path $dist 'PcHealth.exe'
