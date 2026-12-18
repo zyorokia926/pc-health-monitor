@@ -120,6 +120,8 @@ public sealed class Settings
     /// <summary>…or after this many minutes on battery (0 = only the percent).</summary>
     public int UpsMinutes { get; set; } = 10;
     public bool UsbLog { get; set; } = true;
+    /// <summary>Names the user gave the fans (fan id → name), see Pages/FansPage.cs.</summary>
+    public Dictionary<string, string> FanNames { get; set; } = new();
 
     // ---- other PCs and the phone view
     /// <summary>Answer other copies of this app on the LAN with a short summary.</summary>

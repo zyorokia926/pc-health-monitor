@@ -1,7 +1,7 @@
 ﻿# PC健康モニター コード地図 (CODEMAP)
 
 コードを探す前にまずここを見る。ファイルを足した・消した・役割を変えたら、この地図も直す。
-(2026-12-08 時点 / v1.4.1 / 約 2.2 万行)
+(2026-12-18 時点 / v1.5.0 / 約 2.3 万行)
 
 ## 全体
 
@@ -9,6 +9,7 @@
 - 名前空間: `PcHealth` / `PcHealth.Core` / `PcHealth.Controls` / `PcHealth.Pages`
 - 画面の文字は日本語で書く。英語表示は `Assets/en.json` (日本語→英語の表) で `Core/Loc.cs` が差し替える。**新しい固定文言を足したら en.json にも足す。**
 - バージョンは `src/PcHealth/PcHealth.csproj` の `<Version>`。
+- 外部ライブラリ (NuGet): `LibreHardwareMonitorLib` (MPL-2.0。ファンの裏方だけが使う。マザーボードのチップは PawnIO ドライバー経由で読む)。
 - 軽さ: 「GPU をできるだけ使わない」(`Settings.LowGpu`, 既定オン) では WPF をソフトウェア描画にする (`App.xaml.cs`。GPU ドライバーを読まず約 50 MB 減)。例外は「つながっている機器」の 3D 表示: 表示中だけ `LanSpace3D.SetRunning` が `RenderOptions.ProcessRenderMode` を GPU に戻し、隠れたらソフトウェアに戻す (CPU 描画では約 30 fps が上限のため)。csproj で GC は非コンカレント + `ConserveMemory=5`、配布は ReadyToRun。managed ヒープは 10 MB 前後で、メモリの大半はネイティブ (WPF/ドライバー/単一 exe の展開)。
 - **外部と通信する処理を足したら**、`Pages/SettingsPage.cs` の「プライバシーと通信」の一覧も直す (売り物としての約束。実際と食い違わせない)。
 
@@ -43,6 +44,7 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 - `--lan-test <dir>`: 「つながっている機器」を 3D で開き、開いた直後の 5 秒 (カメラが降りてくる間) と、落ち着いた後の 5 秒の CPU 使用率と fps (`LanSpace3D.FramesDrawn`)、重いスレッド上位 3 つ (UI スレッドの番号つき) を測ってから LAN を1回走査 (かかった時間・台数・見つかった順) し、`lan_*.png` と `lan-test.txt` を保存して終了 (二重起動チェックなし)
 - `--splash-shots <dir>`: 起動ロゴ付きでウィンドウを開き、150ms ごとに `splash_NN_xxxms.png` を保存して終了 (二重起動チェックなし)
 - `--uninstall [--quiet]`, `--install --quiet` (サイレントインストール。`--quiet` だけでは入らない): `Core/Installer.cs`
+- `--fan-agent --user <SID>`: ファンの裏方 (`Core/FanAgent.cs`)。窓を出さず、WPF の初期化より前に分岐する。SYSTEM のタスク `pc-health fan agent` が起動時に `C:\Program Files\pc-health\fan\PcHealth.exe` を動かす
 - `--minimized`, `--widget`, `--page <key>`: 起動時の表示
 - 二重起動時は既存のウィンドウを前に出す。
 
@@ -57,6 +59,7 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 - 計測: `SystemSampler` (1秒スナップショット) / `FastSampler` / `ProcessSampler` (NtQuerySystemInformation) / `Pdh` (性能カウンタ) / `GpuUsage` (タスクマネージャ方式) / `PowerMeter` (RAPL + NVML) / `Fps` (ETW)
 - 判定: `Health.cs` (Issue/Alert/スコア)
 - 管理者でしか読めない値: `Helper.cs` = SYSTEM で毎分動くタスクが `C:\ProgramData\pc-health` に書く (ssd/boot/crash/restore.json)
+- ファン: `FanAgent` (SYSTEM で常駐) が LibreHardwareMonitor でマザーボード (Nuvoton など) と GPU のファンを1秒ごとに読み・設定どおりに回す。アプリは名前付きパイプ `PcHealth.Fans.v1` (SYSTEM・管理者・導入したユーザーだけ開ける) に1行 JSON で聞く (`Fans.Call`: status/set/test/asus/quit)。設定は `C:\ProgramData\pc-health\fans\config.json`、記録は同じ場所の `agent.log`。安全: 20% 未満にしない・CPU 90°C/GPU 87°C で調整中のファンを全開・温度が読めないカーブは全開・裏方が止まると BIOS に戻す
 
 ## 保存先
 
@@ -78,6 +81,7 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 | power | 電力・電気代 | `PowerPage.cs` | PowerMeter, PowerPlan |
 | history | 記録 | `HistoryPage.cs` | Recorder |
 | hardware | ハードウェア | `HardwarePage.cs` (+ `FpsOverlay`) | Hardware, Helper, Fps |
+| fans | ファン | `FansPage.cs` (名前の変更は `Settings.FanNames`) | Fans, FanAgent |
 | cleanup | 掃除・容量 | `CleanupPage.cs` | Cleaner (CleanItem, SizeScanner) |
 | tidy | 整理 | `TidyPage.cs` | Tidy, AppUpdates (winget) |
 | network | ネットワーク | `NetworkPage.cs` | Connections, Security(Ports) |
@@ -112,6 +116,8 @@ powershell -File tools/publish.ps1        # dist を作り直す (dist は一度
 | Connections | Conn, Connections (TCP/UDP 表 + 逆引き) |
 | Devices | Bench, FanLog, Monitors, UsbLog, DeviceBatteries, UpsWatch, BandCompare |
 | Diag | Elevated (UAC 実行), Battery, WhySlow, MemoryErrors, BootBreakdown, SleepInfo, HeatTrend, Throttle, PowerLoss, Reliability, Extensions |
+| FanAgent | ファンの裏方 (SYSTEM): 読み取り・自動/固定/温度カーブ・確かめる (6秒全開)・ASUS の AsusFanControlService を止める/戻す・パイプの受け答え |
+| Fans | アプリ側: FanSetting/FanInfo/FanStatus (やりとりの形), パイプの呼び出し, 裏方の導入/削除 (UAC 1回) |
 | FastSampler / SystemSampler / ProcessSampler | 計測 (上記) |
 | Fmt | 数値の表示形式 |
 | Fps | ETW で前面アプリの FPS |

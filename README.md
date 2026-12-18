@@ -22,6 +22,7 @@ CPU・メモリ・GPU・ディスク・温度・電力・ネットワーク・LA
 | 電力・電気代 | 消費電力 (RAPL / NVML) と電気代の目安、電源プラン |
 | 記録 / レポート | 1分ごとの長期記録、CSV 出力、1ページの診断レポート |
 | ハードウェア / センサー | SSD の寿命、ブルースクリーン、起動時間、FPS 表示 |
+| ファン | マザーボードと GPU のファンの回転数、自動・固定・温度カーブでの調整 (初回だけ管理者の許可) |
 | 掃除・容量 / 整理 | 不要ファイル、フォルダ地図、重複・古い大きなファイル、アプリの更新 (winget) |
 | ネットワーク / 回線・安全 / 回線の見張り | 接続一覧、速度測定、切断記録、Wi-Fi、遅延の記録、DNS 比較、Wake-on-LAN |
 | つながっている機器 | LAN の機器を探して 3D で表示、出入りの記録 |
@@ -51,6 +52,8 @@ powershell -File tools/publish.ps1    # dist/ に単体 exe と update.json を�
 
 [MIT License](LICENSE)
 
+ファンの読み取り・調整に [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL-2.0) を使っています。
+
 ---
 
 ## English
@@ -71,6 +74,7 @@ It is a single self-contained exe with .NET included, so no runtime install is n
 | Power & cost | Power draw (RAPL / NVML), estimated electricity cost, power plans |
 | History / Reports | Long-term per-minute log, CSV export, one-page diagnostic report |
 | Hardware / Sensors | SSD life, blue screens, boot time, FPS overlay |
+| Fans | Motherboard and GPU fan speeds; set each fan to auto, a fixed speed or a temperature curve (admin permission once) |
 | Cleanup / Tidy | Junk files, folder size map, duplicates and old large files, app updates (winget) |
 | Network / Line & safety / Line watch | Connection list, speed test, outage log, Wi-Fi, latency log, DNS comparison, Wake-on-LAN |
 | Connected devices | Finds LAN devices and shows them in 3D, logs when they come and go |
@@ -99,3 +103,5 @@ See [CODEMAP.md](CODEMAP.md) (Japanese) for the code layout.
 ### License
 
 [MIT License](LICENSE)
+
+Fan reading and control use [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL-2.0).

@@ -24,6 +24,17 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (FanAgent.IsAgentRun(e.Args))
+        {
+            // the fan agent (SYSTEM, no window): Core/FanAgent.cs
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            new Thread(() =>
+            {
+                try { FanAgent.Run(e.Args); }
+                finally { Dispatcher.BeginInvoke(() => Shutdown()); }
+            }) { Name = "fan agent" }.Start();
+            return;
+        }
         // powercfg / netsh print in the console code page (Shift_JIS on Japanese Windows)
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         // test hook: runs the same delete routine the cleanup page uses on a test folder, writes the result next to it
